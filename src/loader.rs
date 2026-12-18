@@ -227,7 +227,42 @@ pub fn read_info(path: &Path, kind: Kind) -> ImageInfo {
     info
 }
 
+/// Some TIFFs (e.g. 16-bit RGBA from Capture One) mark their 4th channel as "unspecified",
+/// which the decoder then misreads as RGB with a shifted stride. Marking it as unassociated
+/// alpha fixes the layout. Returns the patched copy only when needed.
+fn fix_unspecified_extra_sample(bytes: &[u8]) -> Option<Vec<u8>> {
+    let tiff = Tiff::new(bytes)?;
+    let samples = tiff.find(exif_edit::IfdKind::Ifd0, 0x0115)?;
+    if tiff.read_uint(&samples)? != 4 {
+        return None;
+    }
+    let extra = tiff.find(exif_edit::IfdKind::Ifd0, 0x0152)?;
+    if extra.typ != 3 || extra.count != 1 || tiff.read_uint(&extra)? != 0 {
+        return None;
+    }
+    let mut copy = bytes.to_vec();
+    let value: [u8; 2] = if tiff.le { 2u16.to_le_bytes() } else { 2u16.to_be_bytes() };
+    copy[extra.value_pos..extra.value_pos + 2].copy_from_slice(&value);
+    Some(copy)
+}
+
 pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let patched = fix_unspecified_extra_sample(bytes);
+    let bytes = patched.as_deref().unwrap_or(bytes);
+    let img = decode_raw(bytes)?;
+    // The extra channel is not real transparency in these files.
+    Ok(if patched.is_some() && img.color().has_alpha() {
+        if img.color().bits_per_pixel() > 32 {
+            DynamicImage::ImageRgb16(img.to_rgb16())
+        } else {
+            DynamicImage::ImageRgb8(img.to_rgb8())
+        }
+    } else {
+        img
+    })
+}
+
+fn decode_raw(bytes: &[u8]) -> Result<DynamicImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
@@ -551,6 +586,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decodes_rgba16_tiff_with_unspecified_extra_sample() {
+        // Build a 2x2 uncompressed 16-bit RGBA TIFF with ExtraSamples = 0.
+        let mut b: Vec<u8> = b"II\x2a\0\x08\0\0\0".to_vec();
+        let tags: [(u16, u16, u32, u32); 11] = [
+            (256, 4, 1, 2), (257, 4, 1, 2), (258, 3, 4, 0), (259, 3, 1, 1), (262, 3, 1, 2),
+            (273, 4, 1, 0), (277, 3, 1, 4), (278, 4, 1, 2), (279, 4, 1, 32),
+            (284, 3, 1, 1), (338, 3, 1, 0),
+        ];
+        let ifd_len = 2 + tags.len() * 12 + 4;
+        let bits_off = 8 + ifd_len;
+        let data_off = bits_off + 8;
+        b.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (t, ty, c, v) in tags {
+            let v = match t { 258 => bits_off as u32, 273 => data_off as u32, _ => v };
+            b.extend_from_slice(&t.to_le_bytes());
+            b.extend_from_slice(&ty.to_le_bytes());
+            b.extend_from_slice(&c.to_le_bytes());
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..4 { b.extend_from_slice(&16u16.to_le_bytes()); }
+        for px in 0..4u16 {
+            for ch in [px * 10000, 20000, 30000, 65535u16] {
+                b.extend_from_slice(&ch.to_le_bytes());
+            }
+        }
+        let img = decode(&b).unwrap();
+        assert_eq!((img.width(), img.height()), (2, 2));
+        assert!(!img.color().has_alpha());
+        let rgb = img.to_rgb16();
+        assert_eq!(rgb.get_pixel(1, 0).0, [10000, 20000, 30000]);
+        assert_eq!(rgb.get_pixel(0, 1).0, [20000, 20000, 30000]);
+    }
+
+    #[test]
     fn shutter_formatting() {
         assert_eq!(format_shutter(1, 250), "1/250");
         assert_eq!(format_shutter(10, 4000), "1/400");
@@ -630,4 +700,16 @@ mod sample_tests {
         let (img, _) = load_oriented(&p, Kind::Raw).unwrap();
         assert_eq!((img.width(), img.height()), (4416, 2944));
     }
+
+    #[test]
+    #[ignore]
+    fn real_tiff_renders() {
+        let Ok(dir) = std::env::var("TOWER_SAMPLES") else { return };
+        let p = std::path::Path::new(&dir).join("XT5A2179.tif");
+        let t = std::time::Instant::now();
+        let (img, info) = load_oriented(&p, Kind::Image).unwrap();
+        println!("loaded {}x{} {:?} in {:?}, info {}x{}", img.width(), img.height(), img.color(), t.elapsed(), info.width, info.height);
+        img.thumbnail(700, 700).to_rgb8().save(std::env::var("TOWER_OUT").unwrap()).unwrap();
+    }
 }
+

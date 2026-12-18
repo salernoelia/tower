@@ -185,6 +185,7 @@ enum Cmd {
     Sheet,
     Reveal,
     OpenExternal,
+    OpenWith(&'static str),
     Rating(u8),
     Reject,
     Sort(SortKey),
@@ -290,7 +291,6 @@ pub struct TowerApp {
     sel: Selection,
     view_ids: Vec<ItemId>,
     filter: RatingFilter,
-    images_only: bool,
     slots: HashMap<ItemId, Slot>,
     fulls: HashMap<ItemId, TextureHandle>,
     full_errors: HashMap<ItemId, String>,
@@ -334,7 +334,6 @@ impl TowerApp {
             sel: Selection::default(),
             view_ids: Vec::new(),
             filter: RatingFilter::All,
-            images_only: false,
             slots: HashMap::new(),
             fulls: HashMap::new(),
             full_errors: HashMap::new(),
@@ -445,12 +444,10 @@ impl TowerApp {
 
     fn compute_view(&mut self) {
         let filter = self.filter;
-        let images_only = self.images_only;
         self.view_ids = self
             .lib
             .items
             .iter()
-            .filter(|it| !images_only || it.kind.is_visual())
             .filter(|it| match filter {
                 RatingFilter::All => true,
                 RatingFilter::AtLeast(n) => it.rating >= n && !it.rejected,
@@ -825,6 +822,18 @@ impl TowerApp {
                 Cmd::OpenExternal => {
                     if let Some(it) = self.sel.focus.and_then(|id| self.lib.get(id)) {
                         let _ = exporter::open_file_in_default_app(&it.path);
+                    }
+                }
+                Cmd::OpenWith(app) => {
+                    let paths: Vec<PathBuf> = self
+                        .visual_targets()
+                        .into_iter()
+                        .filter_map(|id| self.lib.get(id).map(|i| i.path.clone()))
+                        .collect();
+                    if !paths.is_empty() {
+                        if let Err(e) = exporter::open_with(app, &paths) {
+                            self.notify(e);
+                        }
                     }
                 }
                 Cmd::Rating(n) => self.set_rating(Some(n), None),
@@ -1231,6 +1240,12 @@ impl TowerApp {
             if i.consume_key(c, Key::Num0) {
                 zoom = Some(0.0);
             }
+            if i.consume_key(c, Key::Num1) {
+                cmds.push(Cmd::View(ViewMode::Grid));
+            }
+            if i.consume_key(c, Key::Num2) {
+                cmds.push(Cmd::View(ViewMode::Film));
+            }
             let plain = Modifiers::NONE;
             if i.consume_key(plain, Key::G) {
                 cmds.push(Cmd::View(ViewMode::Grid));
@@ -1259,6 +1274,12 @@ impl TowerApp {
                 if i.consume_key(plain, k) {
                     cmds.push(Cmd::Rating(n));
                 }
+            }
+            if i.consume_key(plain, Key::A) {
+                cmds.push(Cmd::OpenWith("Affinity"));
+            }
+            if i.consume_key(plain, Key::P) {
+                cmds.push(Cmd::OpenWith("PhotoCraft"));
             }
             if i.consume_key(plain, Key::X) {
                 cmds.push(Cmd::Reject);
@@ -1439,8 +1460,6 @@ impl TowerApp {
                     }
                     ui.radio_value(&mut f, RatingFilter::Unrated, "Unrated");
                     ui.radio_value(&mut f, RatingFilter::Rejected, "Rejected");
-                    ui.separator();
-                    ui.checkbox(&mut self.images_only, "Images only");
                     if f != self.filter {
                         self.filter = f;
                         ui.close_menu();
@@ -1539,7 +1558,7 @@ impl TowerApp {
         ui.separator();
         ui.label(
             egui::RichText::new(
-                "G grid  ·  F filmstrip  ·  Space toggle\n0–5 rate  ·  X reject  ·  ⌘Z undo\n⌘[ ⌘] rotate  ·  ⇧⌘R rename  ·  ⌘E export\n⌘⌫ trash  ·  ⌘↑ enclosing folder",
+                "⌘1 grid  ·  ⌘2 filmstrip  ·  Space toggle\n0–5 rate  ·  X reject  ·  A Affinity  ·  P PhotoCraft  ·  ⌘Z undo\n⌘[ ⌘] rotate  ·  ⇧⌘R rename  ·  ⌘E export\n⌘⌫ trash  ·  ⌘↑ enclosing folder",
             )
             .small()
             .color(p.weak),
@@ -1806,6 +1825,8 @@ impl TowerApp {
         if self.config.view == ViewMode::Grid {
             item(ui, "View in filmstrip", Cmd::View(ViewMode::Film));
         }
+        item(ui, "Open in Affinity  (A)", Cmd::OpenWith("Affinity"));
+        item(ui, "Open in PhotoCraft  (P)", Cmd::OpenWith("PhotoCraft"));
         item(ui, "Open with default app", Cmd::OpenExternal);
         item(ui, reveal_label(), Cmd::Reveal);
         ui.separator();

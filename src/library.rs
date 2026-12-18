@@ -183,7 +183,7 @@ pub fn scan_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        if SIDECAR_EXTS.contains(&ext.as_str()) {
+        if SIDECAR_EXTS.contains(&ext.as_str()) || !kind_of(&ext).is_visual() {
             continue;
         }
         if path.is_file() {

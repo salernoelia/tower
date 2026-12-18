@@ -70,6 +70,24 @@ pub fn open_file_in_default_app(path: &Path) -> Result<(), String> {
 }
 
 
+/// Opens files in a named macOS application.
+pub fn open_with(app: &str, paths: &[PathBuf]) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err(format!("Open in {app} is only available on macOS"));
+    }
+    let status = std::process::Command::new("open")
+        .arg("-a")
+        .arg(app)
+        .args(paths)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{app} is not installed"))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub enum ExportFormat {
     #[default]
