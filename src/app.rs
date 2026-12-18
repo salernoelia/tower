@@ -2171,10 +2171,9 @@ impl TowerApp {
         }
         let Some(item) = self.lib.get(id).cloned() else { return };
         let ppp = ui.ctx().pixels_per_point();
-        let painter = ui.painter_at(rect);
-        let area = Rect::from_min_max(rect.min + vec2(32.0, 24.0), rect.max - vec2(32.0, 24.0 + 22.0));
 
         if !item.kind.is_visual() {
+            let painter = ui.painter_at(rect);
             painter.text(rect.center(), Align2::CENTER_CENTER, item.ext.to_uppercase(), FontId::proportional(40.0), p.faint);
             painter.text(rect.center() + vec2(0.0, 36.0), Align2::CENTER_CENTER, &item.name, FontId::proportional(13.0), p.weak);
             if resp.double_clicked() {
@@ -2185,6 +2184,36 @@ impl TowerApp {
 
         let full_tex = self.fulls.get(&id).cloned();
         let thumb_tex = self.slots.get(&id).and_then(|s| s.tex.clone());
+
+        // Faces toggle and strip: the image gives up the top band while it is on.
+        let indexed = faces::SUPPORTED && self.lib.items.iter().any(|i| i.faces.is_some());
+        let outer = rect;
+        let mut rect = rect;
+        let mut zoom_to: Option<Pos2> = None;
+        if indexed {
+            let label = egui::RichText::new("Faces").size(12.0).color(if self.config.show_faces { p.strong } else { p.weak });
+            let btn = egui::Button::new(label)
+                .corner_radius(CornerRadius::same(11))
+                .min_size(vec2(0.0, 22.0))
+                .fill(if self.config.show_faces { p.hover } else { Color32::TRANSPARENT });
+            let size = vec2(58.0, 22.0);
+            let r = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, rect.top() + 12.0), size);
+            if ui.put(r, btn).on_hover_text("Show every face up close").clicked() {
+                self.config.show_faces = !self.config.show_faces;
+            }
+        }
+        if indexed && self.config.show_faces {
+            let band = Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(rect.width(), 92.0));
+            rect.min.y = band.bottom();
+            let tex = full_tex.clone().or(thumb_tex.clone());
+            zoom_to = self.face_strip(ui, band, item.faces.as_ref(), tex.as_ref(), p);
+        }
+        let painter = ui.painter_at(rect);
+        let strip = rect.top() > outer.top();
+        let area = Rect::from_min_max(rect.min + vec2(32.0, if strip { 6.0 } else { 24.0 }), rect.max - vec2(32.0, if strip { 32.0 } else { 24.0 + 22.0 }));
+        // Under the face strip the image hugs the strip instead of centering in the leftover space.
+        let mid = if strip { pos2(rect.center().x, area.center().y) } else { rect.center() };
+
         let Some(tex) = full_tex.clone().or(thumb_tex) else {
             let msg = self.full_errors.get(&id).cloned().unwrap_or_default();
             painter.text(rect.center(), Align2::CENTER_CENTER, if msg.is_empty() { "Loading" } else { "Can't display this file" }, FontId::proportional(13.0), p.weak);
@@ -2208,6 +2237,13 @@ impl TowerApp {
         ui.ctx().data_mut(|d| d.insert_temp(Id::new("film_fit"), fit));
         let max_scale = 8.0 / ppp;
 
+        // Clicked a face in the strip: 100% centered on it.
+        if let (Some(uv), Some(_)) = (zoom_to, &full_tex) {
+            let new = (1.0 / ppp).max(fit * 2.0).min(max_scale);
+            self.film.scale = Some(new);
+            self.film.offset = -(uv.to_vec2() - vec2(0.5, 0.5)) * natural * new;
+        }
+
         // Zoom around the pointer.
         if resp.hovered() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
@@ -2216,10 +2252,10 @@ impl TowerApp {
                 let cur = self.film.scale.unwrap_or(fit);
                 let new = (cur * factor).clamp(fit.min(0.05), max_scale);
                 if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-                    let center = rect.center() + self.film.offset;
+                    let center = mid + self.film.offset;
                     let rel = ptr - center;
                     let k = new / cur;
-                    self.film.offset = ptr - rect.center() - rel * k;
+                    self.film.offset = ptr - mid - rel * k;
                 }
                 if new <= fit * 1.001 {
                     self.film.scale = None;
@@ -2236,7 +2272,7 @@ impl TowerApp {
             } else {
                 let new = (1.0 / ppp).max(fit * 2.0).min(max_scale);
                 if let Some(ptr) = resp.interact_pointer_pos() {
-                    let rel = ptr - rect.center();
+                    let rel = ptr - mid;
                     self.film.offset = rel - rel * (new / fit);
                 }
                 self.film.scale = Some(new);
@@ -2250,7 +2286,7 @@ impl TowerApp {
         // Keep the image from leaving the viewer.
         let slack = ((size - rect.size()) / 2.0).max(Vec2::ZERO);
         self.film.offset = self.film.offset.clamp(-slack, slack);
-        let img_rect = Rect::from_center_size(rect.center() + self.film.offset, size);
+        let img_rect = Rect::from_center_size(mid + self.film.offset, size);
         let tint = if item.rejected { Color32::from_white_alpha(110) } else { Color32::WHITE };
         painter.image(tex.id(), img_rect, UV, tint);
 
@@ -2288,6 +2324,63 @@ impl TowerApp {
         );
         painter.rect_filled(pill, CornerRadius::same(10), p.canvas.gamma_multiply(0.85));
         painter.galley(pill.min + vec2(8.0, 4.0), galley, p.text);
+    }
+
+    /// Row of square face crops. Returns the face center (UV) when one is clicked.
+    fn face_strip(&mut self, ui: &mut egui::Ui, band: Rect, faces: Option<&Faces>, tex: Option<&TextureHandle>, p: Palette) -> Option<Pos2> {
+        let painter = ui.painter_at(band);
+        let (Some(f), Some(tex)) = (faces.filter(|f| f.count() > 0), tex) else {
+            let msg = if faces.is_none() { "Not indexed yet" } else { "No faces" };
+            painter.text(band.center(), Align2::CENTER_CENTER, msg, FontId::proportional(12.0), p.weak);
+            return None;
+        };
+        let gap = 10.0;
+        let n = f.count();
+        let side = ((band.width() - 160.0 - gap * (n as f32 - 1.0)) / n as f32).clamp(36.0, band.height());
+        let fit_n = (((band.width() - 160.0) + gap) / (side + gap)).floor().max(1.0) as usize;
+        let shown = n.min(fit_n);
+        let row_w = shown as f32 * side + (shown as f32 - 1.0) * gap;
+        let tsize = tex.size_vec2();
+        let mut clicked = None;
+        for (k, face) in f.faces.iter().take(shown).enumerate() {
+            let cell = Rect::from_min_size(
+                pos2(band.center().x - row_w / 2.0 + k as f32 * (side + gap), band.center().y - side / 2.0),
+                vec2(side, side),
+            );
+            // Square crop around the face with some margin, in texture pixels.
+            let center = pos2((face.x + face.w / 2.0) * tsize.x, (face.y + face.h / 2.0) * tsize.y);
+            let half = (face.w * tsize.x).max(face.h * tsize.y) * 0.8;
+            let min = (center - vec2(half, half)).max(Pos2::ZERO);
+            let max = (center + vec2(half, half)).min(tsize.to_pos2());
+            let uv = Rect::from_min_max((min.to_vec2() / tsize).to_pos2(), (max.to_vec2() / tsize).to_pos2());
+            let dst = fit_rect(cell, max - min);
+            painter.rect_filled(cell, CornerRadius::same(6), p.tile);
+            painter.image(tex.id(), dst, uv, Color32::WHITE);
+            let resp = ui.interact(cell, Id::new(("face", k)), Sense::click());
+            if resp.hovered() {
+                painter.rect_stroke(dst, CornerRadius::ZERO, Stroke::new(1.5_f32, p.strong), StrokeKind::Outside);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let tip = match (face.smile, face.eyes_closed) {
+                (true, false) => "Smiling",
+                (true, true) => "Smiling, eyes closed",
+                (false, true) => "Eyes closed",
+                (false, false) => "Not smiling",
+            };
+            if resp.on_hover_text(format!("{tip}  ·  click to zoom")).clicked() {
+                clicked = Some(pos2(center.x / tsize.x, center.y / tsize.y));
+            }
+        }
+        if shown < n {
+            painter.text(
+                pos2(band.center().x + row_w / 2.0 + 12.0, band.center().y),
+                Align2::LEFT_CENTER,
+                format!("+{}", n - shown),
+                FontId::proportional(12.0),
+                p.weak,
+            );
+        }
+        clicked
     }
 
     /// Clickable 5-star row. Clicking the current rating clears it.
@@ -2591,9 +2684,6 @@ impl TowerApp {
             match tex {
                 Some(t) => {
                     ui.painter().image(t.id(), img, UV, Color32::WHITE);
-                    if let Some(f) = &item.faces {
-                        paint_face_boxes(ui.painter(), img, f);
-                    }
                 }
                 None => {
                     ui.painter().rect_filled(img, CornerRadius::same(3), p.tile);
@@ -2723,9 +2813,6 @@ impl TowerApp {
         } else if let Some(t) = self.slots.get(&item.id).and_then(|s| s.tex.clone()) {
             let img = fit_rect(r, t.size_vec2());
             painter.image(t.id(), img, UV, Color32::WHITE);
-            if let Some(f) = &item.faces {
-                paint_face_boxes(&painter, img, f);
-            }
         }
     }
 
@@ -3625,18 +3712,6 @@ fn kv_row(ui: &mut egui::Ui, key: &str, value: &str, p: Palette) -> egui::Respon
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.on_hover_text("Click to copy")
-}
-
-/// Thin outline per detected face over an image drawn in `img`.
-fn paint_face_boxes(painter: &egui::Painter, img: Rect, faces: &Faces) {
-    for f in &faces.faces {
-        let r = Rect::from_min_size(
-            pos2(img.min.x + f.x * img.width(), img.min.y + f.y * img.height()),
-            vec2(f.w * img.width(), f.h * img.height()),
-        );
-        painter.rect_stroke(r.expand(1.0), CornerRadius::same(3), Stroke::new(2.0_f32, Color32::from_black_alpha(70)), StrokeKind::Middle);
-        painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0_f32, Color32::from_white_alpha(220)), StrokeKind::Middle);
-    }
 }
 
 fn fact_lines(ui: &mut egui::Ui, info: &ImageInfo, p: Palette) {

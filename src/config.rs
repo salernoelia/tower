@@ -39,6 +39,9 @@ pub struct AppConfig {
     pub view: ViewMode,
     #[serde(default = "default_true")]
     pub show_names: bool,
+    /// Face crops above the filmstrip image.
+    #[serde(default)]
+    pub show_faces: bool,
     #[serde(default)]
     pub rename: RenameSpec,
     #[serde(default)]
@@ -65,6 +68,7 @@ impl Default for AppConfig {
             tile_size: default_tile(),
             view: ViewMode::Grid,
             show_names: true,
+            show_faces: false,
             rename: RenameSpec::default(),
             export: ExportOptions::default(),
             sheet: SheetOptions::default(),

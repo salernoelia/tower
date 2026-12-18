@@ -172,6 +172,8 @@ impl TowerApp {
                 sc.pending.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, dy), modifiers });
             }
             "dumptile" => eprintln!("script: tile {}", self.config.tile_size),
+            "dumpfilm" => eprintln!("script: show_faces {} scale {:?}", self.config.show_faces, self.film.scale),
+            "showfaces" => self.config.show_faces = arg != "off",
             "faces" => self.cmds.push(Cmd::IndexFaces),
             "people" => {
                 let tri = |yes: &str, no: &str| if arg.contains(yes) { Tri::Yes } else if arg.contains(no) { Tri::No } else { Tri::Any };
