@@ -8,6 +8,9 @@ pub struct Script {
     steps: std::collections::VecDeque<String>,
     until: Option<Instant>,
     shot: Option<PathBuf>,
+    /// Pointer events delivered with the next frame's raw input.
+    pending: Vec<egui::Event>,
+    mods: Modifiers,
 }
 
 impl Script {
@@ -17,7 +20,18 @@ impl Script {
             steps: s.split(';').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
             until: None,
             shot: None,
+            pending: Vec::new(),
+            mods: Modifiers::NONE,
         })
+    }
+
+    pub fn feed(&mut self, raw: &mut egui::RawInput) {
+        if !self.pending.is_empty() {
+            raw.modifiers = self.mods;
+            raw.events.append(&mut self.pending);
+        } else {
+            raw.modifiers = Modifiers::NONE;
+        }
     }
 }
 
@@ -133,6 +147,40 @@ impl TowerApp {
             "dump" => {
                 let r: Vec<String> = self.selected_in_order().iter().filter_map(|id| self.lib.get(*id)).map(|i| format!("{}:{}", i.name, i.rating)).collect();
                 eprintln!("script: ratings {}", r.join(" "));
+            }
+            "mouse" | "mclick" => {
+                // mouse:x,y moves the pointer; mclick:x,y[,cmd] clicks there (points).
+                let parts: Vec<&str> = arg.split(',').collect();
+                let pos = egui::pos2(parts[0].parse().unwrap_or(0.0), parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0));
+                let modifiers = if parts.get(2) == Some(&"cmd") { Modifiers::COMMAND } else { Modifiers::NONE };
+                sc.mods = modifiers;
+                sc.pending.push(egui::Event::PointerMoved(pos));
+                if cmd == "mclick" {
+                    for pressed in [true, false] {
+                        sc.pending.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+                    }
+                }
+            }
+            "wheel" => {
+                // wheel:x,y,lines[,cmd]
+                let parts: Vec<&str> = arg.split(',').collect();
+                let pos = egui::pos2(parts[0].parse().unwrap_or(0.0), parts[1].parse().unwrap_or(0.0));
+                let dy: f32 = parts[2].parse().unwrap_or(1.0);
+                let modifiers = if parts.get(3) == Some(&"cmd") { Modifiers::COMMAND } else { Modifiers::NONE };
+                sc.mods = modifiers;
+                sc.pending.push(egui::Event::PointerMoved(pos));
+                sc.pending.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, dy), modifiers });
+            }
+            "dumptile" => eprintln!("script: tile {}", self.config.tile_size),
+            "faces" => self.cmds.push(Cmd::IndexFaces),
+            "people" => {
+                self.people = match arg {
+                    "smiling" => PeopleFilter::AllSmiling,
+                    "faces" => PeopleFilter::WithFaces,
+                    "none" => PeopleFilter::NoFaces,
+                    "closed" => PeopleFilter::EyesClosed,
+                    _ => PeopleFilter::Any,
+                }
             }
             "rate" => self.cmds.push(Cmd::Rating(arg.parse().unwrap_or(0))),
             "reject" => self.cmds.push(Cmd::Reject),

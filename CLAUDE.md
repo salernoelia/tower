@@ -26,6 +26,7 @@ Single-binary pure Rust desktop app (`egui` / `eframe`): a minimal image browser
 | `library.rs` | Open folder: items in custom order, selection-independent ratings, per-folder store in config dir |
 | `loader.rs` | Worker pool: EXIF summaries, disk-cached thumbnails (`~/Library/Caches/tower/thumbs`), full previews |
 | `exif_edit.rs` | TIFF/EXIF walker and fixed-size in-place patches (orientation, dates, GPS scrub) for JPEG/PNG/TIFF/RAF |
+| `faces.rs` | Local face / smile / closed-eye detection via Core Image `CIDetector` (macOS), background indexer; results cached per folder |
 | `raw.rs` | Embedded JPEG preview extraction for RAF and TIFF-based RAW |
 | `ops.rs` | Group rename (two-phase, sidecars), time shift, lossless rotate, trash and restore |
 | `exporter.rs` | Resized export with metadata modes, reveal/open helpers |

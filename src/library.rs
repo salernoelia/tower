@@ -1,6 +1,7 @@
 //! The open folder: items in custom order, ratings, and per-folder persistence.
 
 use crate::loader::ImageInfo;
+use crate::faces::Faces;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,8 @@ pub struct Item {
     pub info: Option<ImageInfo>,
     pub rating: u8,
     pub rejected: bool,
+    /// Face index result; None until indexed or after the file changed.
+    pub faces: Option<Faces>,
 }
 
 impl Item {
@@ -71,6 +74,7 @@ impl Item {
             info: None,
             rating: 0,
             rejected: false,
+            faces: None,
         })
     }
 
@@ -89,9 +93,23 @@ impl Item {
 
     pub fn restat(&mut self) {
         if let Ok(meta) = fs::metadata(&self.path) {
+            let before = self.stamp();
             self.size = meta.len();
             self.modified = meta.modified().ok();
+            if self.stamp() != before {
+                self.faces = None;
+            }
         }
+    }
+
+    /// Identifies the file content for cached analysis results.
+    pub fn stamp(&self) -> (u64, u64) {
+        let ms = self
+            .modified
+            .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        (self.size, ms)
     }
 
     pub fn taken(&self) -> Option<chrono::NaiveDateTime> {
@@ -153,6 +171,9 @@ struct FolderStore {
     order: Vec<String>,
     #[serde(default)]
     ratings: HashMap<String, (u8, bool)>,
+    /// name -> (size, mtime ms, faces)
+    #[serde(default)]
+    faces: HashMap<String, (u64, u64, Faces)>,
 }
 
 fn store_path(dir: &Path) -> PathBuf {
@@ -212,6 +233,11 @@ impl Library {
             if let Some((r, rej)) = store.ratings.get(&it.name) {
                 it.rating = (*r).min(5);
                 it.rejected = *rej;
+            }
+            if let Some((size, ms, f)) = store.faces.get(&it.name) {
+                if (*size, *ms) == it.stamp() {
+                    it.faces = Some(f.clone());
+                }
             }
         }
         let rank: HashMap<&str, usize> = store
@@ -354,6 +380,14 @@ impl Library {
                 .iter()
                 .filter(|i| i.rating > 0 || i.rejected)
                 .map(|i| (i.name.clone(), (i.rating, i.rejected)))
+                .collect(),
+            faces: self
+                .items
+                .iter()
+                .filter_map(|i| {
+                    let (size, ms) = i.stamp();
+                    Some((i.name.clone(), (size, ms, i.faces.clone()?)))
+                })
                 .collect(),
         };
         let path = store_path(dir);

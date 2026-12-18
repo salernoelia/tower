@@ -3,6 +3,7 @@ mod config;
 mod contact_sheet;
 mod exif_edit;
 mod exporter;
+mod faces;
 mod icon;
 mod library;
 mod loader;

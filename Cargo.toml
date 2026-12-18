@@ -41,7 +41,9 @@ md5 = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError", "NSData", "NSDictionary", "NSArray", "NSValue"] }
+objc2-core-image = { version = "0.3", default-features = false, features = ["std", "CIDetector", "CIFeature", "CIImage", "CIContext", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 trash = "5"

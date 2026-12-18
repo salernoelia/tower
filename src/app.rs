@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::config::{AppConfig, AppTheme, ViewMode};
 use crate::contact_sheet::{self, PageSize, SheetOptions};
 use crate::exporter::{self, ExportFormat, ExportOptions, MetaMode};
+use crate::faces::{self, Faces};
 use crate::library::{natural_cmp, Item, ItemId, Kind, Library};
 use crate::loader::{ImageInfo, Job, Loader, Msg};
 use crate::metadata::{inspect_file, FileMetadataReport};
@@ -66,6 +67,40 @@ enum RatingFilter {
     AtLeast(u8),
     Unrated,
     Rejected,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeopleFilter {
+    Any,
+    WithFaces,
+    AllSmiling,
+    EyesClosed,
+    NoFaces,
+}
+
+impl PeopleFilter {
+    const ALL: [(PeopleFilter, &'static str); 5] = [
+        (PeopleFilter::Any, "Any"),
+        (PeopleFilter::WithFaces, "With faces"),
+        (PeopleFilter::AllSmiling, "Everyone smiling"),
+        (PeopleFilter::EyesClosed, "Eyes closed"),
+        (PeopleFilter::NoFaces, "No faces"),
+    ];
+
+    fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(f, _)| *f == self).map(|(_, l)| *l).unwrap_or("Any")
+    }
+
+    fn keep(self, faces: Option<&Faces>) -> bool {
+        match (self, faces) {
+            (PeopleFilter::Any, _) => true,
+            (_, None) => false,
+            (PeopleFilter::WithFaces, Some(f)) => f.count() > 0,
+            (PeopleFilter::AllSmiling, Some(f)) => f.count() > 0 && f.smiling() == f.count(),
+            (PeopleFilter::EyesClosed, Some(f)) => f.blinking() > 0,
+            (PeopleFilter::NoFaces, Some(f)) => f.count() == 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +196,16 @@ struct FilmState {
     offset: Vec2,
 }
 
+/// What the sidebar loupe shows while the pointer is over the filmstrip image.
+struct Loupe {
+    id: ItemId,
+    tex: TextureHandle,
+    /// Pointer position in texture UV space.
+    uv: Pos2,
+    /// Screen pixels per texel inside the loupe.
+    mag: f32,
+}
+
 struct Reorder {
     ids: Vec<ItemId>,
     /// Insertion index into the visible list.
@@ -195,6 +240,8 @@ enum Cmd {
     SelectAll,
     Copy(String),
     InlineRename(ItemId, String),
+    IndexFaces,
+    StopFaces,
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +340,9 @@ pub struct TowerApp {
     sel: Selection,
     view_ids: Vec<ItemId>,
     filter: RatingFilter,
+    people: PeopleFilter,
+    face_job: Option<faces::Indexer>,
+    loupe: Option<Loupe>,
     slots: HashMap<ItemId, Slot>,
     fulls: HashMap<ItemId, TextureHandle>,
     full_errors: HashMap<ItemId, String>,
@@ -336,6 +386,9 @@ impl TowerApp {
             sel: Selection::default(),
             view_ids: Vec::new(),
             filter: RatingFilter::All,
+            people: PeopleFilter::Any,
+            face_job: None,
+            loupe: None,
             slots: HashMap::new(),
             fulls: HashMap::new(),
             full_errors: HashMap::new(),
@@ -386,6 +439,8 @@ impl TowerApp {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.lib.close();
         self.loader.clear();
+        self.face_job = None;
+        self.people = PeopleFilter::Any;
         self.slots.clear();
         self.fulls.clear();
         self.full_errors.clear();
@@ -445,6 +500,7 @@ impl TowerApp {
 
     fn compute_view(&mut self) {
         let filter = self.filter;
+        let people = self.people;
         self.view_ids = self
             .lib
             .items
@@ -455,6 +511,7 @@ impl TowerApp {
                 RatingFilter::Unrated => it.rating == 0 && !it.rejected,
                 RatingFilter::Rejected => it.rejected,
             })
+            .filter(|it| people.keep(it.faces.as_ref()))
             .map(|it| it.id)
             .collect();
     }
@@ -519,6 +576,110 @@ impl TowerApp {
         }
     }
 
+    // ----- faces ----------------------------------------------------------------
+
+    /// Top-bar control: a button to start, live progress while running.
+    fn faces_control(&mut self, ui: &mut egui::Ui, p: Palette) {
+        if !faces::SUPPORTED {
+            return;
+        }
+        if let Some(job) = &self.face_job {
+            let (done, total) = (job.progress(), job.total);
+            // Fixed width so the changing count never moves anything else.
+            let digits = total.to_string().len() as f32;
+            let w = 48.0 + digits * 2.0 * 8.0;
+            let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            ui.painter().text(
+                r.left_center(),
+                Align2::LEFT_CENTER,
+                format!("Faces {done} / {total}"),
+                FontId::proportional(13.0),
+                p.weak,
+            );
+            ui.add_space(6.0);
+            let (r, _) = ui.allocate_exact_size(vec2(72.0, 4.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(2), p.faint);
+            let frac = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+            let mut fill = r;
+            fill.set_width(r.width() * frac);
+            ui.painter().rect_filled(fill, CornerRadius::same(2), p.text);
+            ui.add_space(6.0);
+            if ui
+                .button(egui::RichText::new("Stop").color(p.weak))
+                .on_hover_text("Stop finding faces; found results are kept")
+                .clicked()
+            {
+                self.cmds.push(Cmd::StopFaces);
+            }
+            return;
+        }
+        let left = self.unindexed_faces();
+        if left == 0 {
+            return;
+        }
+        let some = self.lib.items.iter().any(|i| i.faces.is_some());
+        let label = if some { format!("Find faces ({left} new)") } else { "Find faces".to_string() };
+        if ui
+            .button(label)
+            .on_hover_text("Detect faces, smiles and closed eyes on this Mac, then filter by them")
+            .clicked()
+        {
+            self.cmds.push(Cmd::IndexFaces);
+        }
+    }
+
+    fn unindexed_faces(&self) -> usize {
+        self.lib.items.iter().filter(|i| i.kind.is_visual() && i.faces.is_none()).count()
+    }
+
+    fn start_face_index(&mut self, ctx: &egui::Context) {
+        if !faces::SUPPORTED || self.face_job.is_some() {
+            return;
+        }
+        // Visible order first so the top of the grid fills in first.
+        let jobs: Vec<_> = self
+            .view_ids
+            .iter()
+            .filter_map(|id| self.lib.get(*id))
+            .chain(self.lib.items.iter())
+            .filter(|i| i.kind.is_visual() && i.faces.is_none())
+            .map(|i| (i.id, i.path.clone(), i.kind))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        let jobs: Vec<_> = jobs.into_iter().filter(|j| seen.insert(j.0)).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        self.face_job = Some(faces::Indexer::start(jobs, ctx.clone()));
+    }
+
+    fn poll_faces(&mut self) {
+        let Some(job) = &self.face_job else { return };
+        let mut got = Vec::new();
+        while let Ok(r) = job.rx.try_recv() {
+            got.push(r);
+        }
+        let finished = job.progress() >= job.total;
+        for (id, res) in got {
+            if let Some(it) = self.lib.get_mut(id) {
+                // A failed image counts as "no faces" so it is not retried forever.
+                it.faces = Some(res.unwrap_or_default());
+                self.lib.dirty = true;
+            }
+        }
+        if finished {
+            self.face_job = None;
+            let indexed: Vec<&Faces> = self.lib.items.iter().filter_map(|i| i.faces.as_ref()).collect();
+            let with = indexed.iter().filter(|f| f.count() > 0).count();
+            let happy = indexed.iter().filter(|f| PeopleFilter::AllSmiling.keep(Some(f))).count();
+            self.notify(format!(
+                "Faces in {with} of {} photos, everyone smiling in {happy}",
+                indexed.len()
+            ));
+            self.lib.save();
+        }
+    }
+
     // ----- background results -------------------------------------------------
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -567,6 +728,8 @@ impl TowerApp {
                 }
             }
         }
+
+        self.poll_faces();
 
         if let Some(rx) = &self.meta_rx {
             if let Ok((id, res)) = rx.try_recv() {
@@ -803,7 +966,15 @@ impl TowerApp {
                 }
                 Cmd::OpenFolder(dir) => self.open_folder(&dir, None),
                 Cmd::Refresh => self.refresh(),
+                Cmd::IndexFaces => self.start_face_index(ctx),
+                Cmd::StopFaces => {
+                    if let Some(job) = self.face_job.take() {
+                        self.notify(format!("Face search stopped at {} of {}", job.progress(), job.total));
+                    }
+                }
                 Cmd::CloseFolder => {
+                    self.face_job = None;
+                    self.people = PeopleFilter::Any;
                     self.lib.close();
                     self.loader.clear();
                     self.slots.clear();
@@ -1489,6 +1660,8 @@ impl TowerApp {
                 };
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(text).color(p.weak));
+                ui.add_space(14.0);
+                self.faces_control(ui, p);
             }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1509,12 +1682,19 @@ impl TowerApp {
                     return;
                 }
                 ui.add_space(10.0);
-                let filter_label = match self.filter {
+                let mut filter_label = match self.filter {
                     RatingFilter::All => "All".to_string(),
                     RatingFilter::AtLeast(n) => format!("{n}+ stars"),
                     RatingFilter::Unrated => "Unrated".into(),
                     RatingFilter::Rejected => "Rejected".into(),
                 };
+                if self.people != PeopleFilter::Any {
+                    filter_label = if self.filter == RatingFilter::All {
+                        self.people.label().to_string()
+                    } else {
+                        format!("{filter_label} · {}", self.people.label())
+                    };
+                }
                 ui.menu_button(filter_label, |ui| {
                     let mut f = self.filter;
                     ui.radio_value(&mut f, RatingFilter::All, "All");
@@ -1523,6 +1703,24 @@ impl TowerApp {
                     }
                     ui.radio_value(&mut f, RatingFilter::Unrated, "Unrated");
                     ui.radio_value(&mut f, RatingFilter::Rejected, "Rejected");
+                    if faces::SUPPORTED {
+                        ui.separator();
+                        ui.label(egui::RichText::new("PEOPLE").small().color(p.weak));
+                        let indexed = self.lib.items.iter().any(|i| i.faces.is_some());
+                        let mut pf = self.people;
+                        ui.add_enabled_ui(indexed, |ui| {
+                            for (v, label) in PeopleFilter::ALL {
+                                ui.radio_value(&mut pf, v, label);
+                            }
+                        });
+                        if !indexed {
+                            ui.label(egui::RichText::new("Run Find faces first").small().color(p.weak));
+                        }
+                        if pf != self.people {
+                            self.people = pf;
+                            ui.close_menu();
+                        }
+                    }
                     if f != self.filter {
                         self.filter = f;
                         ui.close_menu();
@@ -1706,6 +1904,13 @@ impl TowerApp {
                 .color(p.weak));
             });
             return;
+        }
+        // Cmd+scroll and pinch resize tiles, like the size slider.
+        if ui.rect_contains_pointer(ui.max_rect()) {
+            let z = ui.input(|i| i.zoom_delta());
+            if (z - 1.0).abs() > 1e-4 {
+                self.config.tile_size = (self.config.tile_size * z).clamp(90.0, 520.0);
+            }
         }
         let width = ui.available_width();
         let geo = GridGeo::new(width, self.config.tile_size, self.config.show_names);
@@ -1932,6 +2137,7 @@ impl TowerApp {
     }
 
     fn viewer(&mut self, ui: &mut egui::Ui, rect: Rect, p: Palette) {
+        let had_loupe = self.loupe.take().is_some();
         let multi = self.compare_ids();
         if multi.len() > 1 {
             self.compare(ui, rect, multi, p);
@@ -2032,6 +2238,22 @@ impl TowerApp {
         let img_rect = Rect::from_center_size(rect.center() + self.film.offset, size);
         let tint = if item.rejected { Color32::from_white_alpha(110) } else { Color32::WHITE };
         painter.image(tex.id(), img_rect, UV, tint);
+
+        // Feed the sidebar loupe: twice the current zoom, at least 1:1 pixels.
+        if let (Some(pt), Some(full)) = (resp.hover_pos().filter(|pt| img_rect.contains(*pt)), &full_tex) {
+            if !resp.dragged() {
+                self.loupe = Some(Loupe {
+                    id,
+                    tex: full.clone(),
+                    uv: ((pt - img_rect.min) / img_rect.size()).to_pos2(),
+                    mag: (scale * ppp * 2.0).max(1.0),
+                });
+            }
+        }
+        if had_loupe || self.loupe.is_some() {
+            // The sidebar is drawn before this panel; catch up next frame.
+            ui.ctx().request_repaint();
+        }
 
         self.star_widget(ui, id, pos2(rect.center().x, rect.bottom() - 16.0), item.rating, 6.0, 17.0, p);
 
@@ -2138,6 +2360,15 @@ impl TowerApp {
             let resp = ui.interact(img_box, Id::new(("cmp", *id)), Sense::click());
             if resp.double_clicked() {
                 self.sel.only(*id);
+            } else if resp.clicked() && ui.input(|i| i.modifiers.command) {
+                // Cmd+click drops the image from the selection.
+                self.sel.ids.remove(id);
+                if self.sel.focus == Some(*id) {
+                    self.sel.focus = ids.iter().copied().find(|o| o != id && self.sel.ids.contains(o));
+                }
+                if self.sel.anchor == Some(*id) {
+                    self.sel.anchor = self.sel.focus;
+                }
             } else if resp.clicked() {
                 self.sel.focus = Some(*id);
             }
@@ -2345,6 +2576,9 @@ impl TowerApp {
             match tex {
                 Some(t) => {
                     ui.painter().image(t.id(), img, UV, Color32::WHITE);
+                    if let Some(f) = &item.faces {
+                        paint_face_boxes(ui.painter(), img, f);
+                    }
                 }
                 None => {
                     ui.painter().rect_filled(img, CornerRadius::same(3), p.tile);
@@ -2353,6 +2587,9 @@ impl TowerApp {
             if resp.double_clicked() {
                 self.cmds.push(Cmd::View(ViewMode::Film));
             }
+            ui.add_space(14.0);
+        } else if self.config.view == ViewMode::Film && item.kind.is_visual() {
+            self.loupe_box(ui, &item, w, p);
             ui.add_space(14.0);
         }
 
@@ -2400,6 +2637,9 @@ impl TowerApp {
             if let Some(info) = &item.info {
                 fact_lines(ui, info, p);
             }
+            if let Some(f) = &item.faces {
+                ui.label(egui::RichText::new(f.summary()).color(p.weak));
+            }
             ui.add_space(12.0);
         }
 
@@ -2433,6 +2673,45 @@ impl TowerApp {
 
         ui.add_space(22.0);
         self.metadata_sections(ui, p);
+    }
+
+    /// Fixed-size box above the name in filmstrip view: the whole image, or a magnified
+    /// crop around the pointer while it hovers the main image.
+    fn loupe_box(&mut self, ui: &mut egui::Ui, item: &Item, w: f32, p: Palette) {
+        let h = (w * 0.75).min(260.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let painter = ui.painter_at(r);
+        painter.rect_filled(r, CornerRadius::same(6), p.tile);
+        if let Some(l) = self.loupe.as_ref().filter(|l| l.id == item.id) {
+            let ppp = ui.ctx().pixels_per_point();
+            let tsize = l.tex.size_vec2();
+            let span = r.size() * ppp / l.mag / tsize;
+            let mut min = l.uv - span / 2.0;
+            for (m, s) in [(&mut min.x, span.x), (&mut min.y, span.y)] {
+                *m = if s >= 1.0 { (1.0 - s) / 2.0 } else { m.clamp(0.0, 1.0 - s) };
+            }
+            let uv = Rect::from_min_size(min, span);
+            // Letterbox when the crop is larger than the image.
+            let mut dst = r;
+            if span.x > 1.0 {
+                dst = Rect::from_center_size(r.center(), vec2(r.width() / span.x, dst.height()));
+            }
+            if span.y > 1.0 {
+                dst = Rect::from_center_size(r.center(), vec2(dst.width(), r.height() / span.y));
+            }
+            let uv = Rect::from_min_max(uv.min.max(Pos2::ZERO), uv.max.min(pos2(1.0, 1.0)));
+            painter.image(l.tex.id(), dst, uv, Color32::WHITE);
+            let label = painter.layout_no_wrap(format!("{:.0}%", l.mag * 100.0), FontId::proportional(10.5), p.text);
+            let pill = Rect::from_min_size(r.right_bottom() - label.size() - vec2(18.0, 14.0), label.size() + vec2(10.0, 6.0));
+            painter.rect_filled(pill, CornerRadius::same(8), p.canvas.gamma_multiply(0.85));
+            painter.galley(pill.min + vec2(5.0, 3.0), label, p.text);
+        } else if let Some(t) = self.slots.get(&item.id).and_then(|s| s.tex.clone()) {
+            let img = fit_rect(r, t.size_vec2());
+            painter.image(t.id(), img, UV, Color32::WHITE);
+            if let Some(f) = &item.faces {
+                paint_face_boxes(&painter, img, f);
+            }
+        }
     }
 
     fn metadata_sections(&mut self, ui: &mut egui::Ui, p: Palette) {
@@ -3078,6 +3357,13 @@ impl TowerApp {
 }
 
 impl eframe::App for TowerApp {
+    #[cfg(debug_assertions)]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(sc) = &mut self.script {
+            sc.feed(raw);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame += 1;
         if self.applied_theme != Some(self.config.theme) {
@@ -3324,6 +3610,18 @@ fn kv_row(ui: &mut egui::Ui, key: &str, value: &str, p: Palette) -> egui::Respon
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.on_hover_text("Click to copy")
+}
+
+/// Thin outline per detected face over an image drawn in `img`.
+fn paint_face_boxes(painter: &egui::Painter, img: Rect, faces: &Faces) {
+    for f in &faces.faces {
+        let r = Rect::from_min_size(
+            pos2(img.min.x + f.x * img.width(), img.min.y + f.y * img.height()),
+            vec2(f.w * img.width(), f.h * img.height()),
+        );
+        painter.rect_stroke(r.expand(1.0), CornerRadius::same(3), Stroke::new(2.0_f32, Color32::from_black_alpha(70)), StrokeKind::Middle);
+        painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0_f32, Color32::from_white_alpha(220)), StrokeKind::Middle);
+    }
 }
 
 fn fact_lines(ui: &mut egui::Ui, info: &ImageInfo, p: Palette) {
