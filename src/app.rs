@@ -176,6 +176,7 @@ enum Cmd {
     OpenFolderDialog,
     OpenFolder(PathBuf),
     Refresh,
+    CloseFolder,
     Rotate(bool),
     Trash,
     Undo,
@@ -367,9 +368,8 @@ impl TowerApp {
             config,
         };
 
-        let start = initial
-            .or_else(|| app.config.last_folder.clone().filter(|p| p.is_dir()));
-        if let Some(path) = start {
+        // Without an argument Tower starts on the quick-access screen.
+        if let Some(path) = initial {
             if path.is_dir() {
                 app.open_folder(&path, None);
             } else if let Some(parent) = path.parent() {
@@ -803,6 +803,16 @@ impl TowerApp {
                 }
                 Cmd::OpenFolder(dir) => self.open_folder(&dir, None),
                 Cmd::Refresh => self.refresh(),
+                Cmd::CloseFolder => {
+                    self.lib.close();
+                    self.loader.clear();
+                    self.slots.clear();
+                    self.fulls.clear();
+                    self.sel.clear();
+                    self.undo.clear();
+                    self.meta_for = None;
+                    self.meta = None;
+                }
                 Cmd::Rotate(cw) => self.rotate(cw),
                 Cmd::Trash => self.trash(),
                 Cmd::Undo => self.undo(),
@@ -1410,6 +1420,10 @@ impl TowerApp {
                     self.cmds.push(Cmd::OpenFolderDialog);
                     ui.close_menu();
                 }
+                if self.lib.dir.is_some() && ui.button("Close Folder (back to Recent)").clicked() {
+                    self.cmds.push(Cmd::CloseFolder);
+                    ui.close_menu();
+                }
                 if let Some(dir) = self.lib.dir.clone() {
                     let subs = subfolders(&dir);
                     if !subs.is_empty() {
@@ -1618,7 +1632,7 @@ impl TowerApp {
         let rect = ui.max_rect();
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_center_size(rect.center(), vec2(320.0, 300.0)))
+                .max_rect(Rect::from_center_size(rect.center(), vec2(320.0, 420.0)))
                 .layout(egui::Layout::top_down(Align::Center)),
         );
         child.add_space(40.0);
@@ -1639,16 +1653,27 @@ impl TowerApp {
             .cloned()
             .collect();
         if !recents.is_empty() {
-            child.add_space(28.0);
+            child.add_space(30.0);
+            child.label(egui::RichText::new("RECENT").small().color(p.weak));
+            child.add_space(4.0);
             for r in recents {
-                let resp = child.add(
-                    egui::Label::new(egui::RichText::new(file_name(&r)).color(p.weak))
-                        .sense(Sense::click()),
-                );
+                let parent = r.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let home = dirs::home_dir().map(|h| h.display().to_string()).unwrap_or_default();
+                let parent = if !home.is_empty() && parent.starts_with(&home) { parent.replacen(&home, "~", 1) } else { parent };
+                let (rect, resp) = child.allocate_exact_size(vec2(320.0, 40.0), Sense::click());
                 if resp.hovered() {
+                    child.painter().rect_filled(rect, CornerRadius::same(8), p.panel);
                     child.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if resp.on_hover_text(r.display().to_string()).clicked() {
+                let painter = child.painter();
+                painter.text(rect.left_top() + vec2(12.0, 6.0), Align2::LEFT_TOP, file_name(&r), FontId::proportional(13.0), p.text);
+                let sub = child.fonts(|f| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(parent.clone(), FontId::proportional(11.0), p.weak);
+                    job.wrap = egui::text::TextWrapping { max_width: 296.0, max_rows: 1, break_anywhere: false, overflow_character: Some('…') };
+                    f.layout_job(job)
+                });
+                child.painter().galley(rect.left_top() + vec2(12.0, 22.0), sub, p.weak);
+                if resp.clicked() {
                     self.cmds.push(Cmd::OpenFolder(r));
                 }
             }
