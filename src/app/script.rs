@@ -112,6 +112,28 @@ impl TowerApp {
                 self.config.theme = if arg == "dark" { AppTheme::Dark } else { AppTheme::Light };
             }
             "tile" => self.config.tile_size = arg.parse().unwrap_or(200.0),
+            "key" => {
+                let key = match arg {
+                    "0" => Key::Num0, "1" => Key::Num1, "2" => Key::Num2, "3" => Key::Num3,
+                    "4" => Key::Num4, "5" => Key::Num5, "cmd1" | "cmd2" => if arg == "cmd1" { Key::Num1 } else { Key::Num2 },
+                    _ => Key::Escape,
+                };
+                let key = match arg { "right" => Key::ArrowRight, "left" => Key::ArrowLeft, "shift+right" => Key::ArrowRight, "shift+left" => Key::ArrowLeft, _ => key };
+                let modifiers = if arg.starts_with("cmd") { Modifiers::COMMAND } else if arg.starts_with("shift") { Modifiers::SHIFT } else { Modifiers::NONE };
+                ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
+            }
+            "click" => {
+                // click:<index>[,cmd|shift]
+                let (i, m) = arg.split_once(',').unwrap_or((arg, ""));
+                if let Some(id) = self.view_ids.get(i.parse::<usize>().unwrap_or(0)).copied() {
+                    let mods = match m { "cmd" => Modifiers::COMMAND, "shift" => Modifiers::SHIFT, _ => Modifiers::NONE };
+                    self.click_select(id, mods);
+                }
+            }
+            "dump" => {
+                let r: Vec<String> = self.selected_in_order().iter().filter_map(|id| self.lib.get(*id)).map(|i| format!("{}:{}", i.name, i.rating)).collect();
+                eprintln!("script: ratings {}", r.join(" "));
+            }
             "rate" => self.cmds.push(Cmd::Rating(arg.parse().unwrap_or(0))),
             "reject" => self.cmds.push(Cmd::Reject),
             "rotate" => self.cmds.push(Cmd::Rotate(arg != "ccw")),

@@ -186,6 +186,7 @@ enum Cmd {
     Reveal,
     OpenExternal,
     OpenWith(&'static str),
+    RateItem(ItemId, u8),
     Rating(u8),
     Reject,
     Sort(SortKey),
@@ -556,7 +557,7 @@ impl TowerApp {
                     }
                     let tex = ctx.load_texture(format!("f{id}"), image, TextureOptions::LINEAR);
                     self.fulls.insert(id, tex);
-                    if self.fulls.len() > 4 {
+                    if self.fulls.len() > 5 {
                         let keep = self.film_wanted();
                         self.fulls.retain(|k, _| keep.contains(k));
                     }
@@ -650,7 +651,25 @@ impl TowerApp {
         }
     }
 
+    /// Selected images shown side by side in the filmstrip viewer.
+    fn compare_ids(&self) -> Vec<ItemId> {
+        if self.sel.ids.len() < 2 {
+            return Vec::new();
+        }
+        self.lib
+            .items
+            .iter()
+            .filter(|i| self.sel.ids.contains(&i.id) && i.kind.is_visual() && self.view_ids.contains(&i.id))
+            .map(|i| i.id)
+            .collect()
+    }
+
     fn film_wanted(&self) -> Vec<ItemId> {
+        let multi = self.compare_ids();
+        if multi.len() > 1 {
+            // Full-size previews only pay off when few images share the screen.
+            return if multi.len() <= 4 { multi } else { Vec::new() };
+        }
         let Some(focus) = self.sel.focus else {
             return Vec::new();
         };
@@ -834,6 +853,15 @@ impl TowerApp {
                         if let Err(e) = exporter::open_with(app, &paths) {
                             self.notify(e);
                         }
+                    }
+                }
+                Cmd::RateItem(id, n) => {
+                    if let Some(it) = self.lib.get_mut(id) {
+                        let prev = (it.id, it.rating, it.rejected);
+                        it.rating = n;
+                        it.rejected = false;
+                        self.lib.dirty = true;
+                        self.undo.push(Undo::Rating(vec![prev]));
                     }
                 }
                 Cmd::Rating(n) => self.set_rating(Some(n), None),
@@ -1208,11 +1236,11 @@ impl TowerApp {
             if i.consume_key(c, Key::Z) {
                 cmds.push(Cmd::Undo);
             }
-            if i.consume_key(c, Key::R) {
-                cmds.push(Cmd::Refresh);
-            }
             if i.consume_key(cs, Key::R) || i.consume_key(Modifiers::NONE, Key::F2) {
                 cmds.push(Cmd::Rename);
+            }
+            if i.consume_key(c, Key::R) {
+                cmds.push(Cmd::Refresh);
             }
             if i.consume_key(c, Key::E) {
                 cmds.push(Cmd::Export);
@@ -1284,7 +1312,8 @@ impl TowerApp {
             if i.consume_key(plain, Key::X) {
                 cmds.push(Cmd::Reject);
             }
-            for shift in [false, true] {
+            // Shift variants first: plain patterns also match when Shift is held.
+            for shift in [true, false] {
                 let m = if shift { Modifiers::SHIFT } else { plain };
                 if i.consume_key(m, Key::ArrowLeft) {
                     steps.push((-1, shift));
@@ -1856,6 +1885,11 @@ impl TowerApp {
     }
 
     fn viewer(&mut self, ui: &mut egui::Ui, rect: Rect, p: Palette) {
+        let multi = self.compare_ids();
+        if multi.len() > 1 {
+            self.compare(ui, rect, multi, p);
+            return;
+        }
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let Some(id) = self.sel.focus.filter(|f| self.view_ids.contains(f)) else {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "No image selected", FontId::proportional(13.0), p.weak);
@@ -1870,7 +1904,7 @@ impl TowerApp {
         let Some(item) = self.lib.get(id).cloned() else { return };
         let ppp = ui.ctx().pixels_per_point();
         let painter = ui.painter_at(rect);
-        let area = rect.shrink2(vec2(32.0, 24.0));
+        let area = Rect::from_min_max(rect.min + vec2(32.0, 24.0), rect.max - vec2(32.0, 24.0 + 22.0));
 
         if !item.kind.is_visual() {
             painter.text(rect.center(), Align2::CENTER_CENTER, item.ext.to_uppercase(), FontId::proportional(40.0), p.faint);
@@ -1952,6 +1986,8 @@ impl TowerApp {
         let tint = if item.rejected { Color32::from_white_alpha(110) } else { Color32::WHITE };
         painter.image(tex.id(), img_rect, UV, tint);
 
+        self.star_widget(ui, id, pos2(rect.center().x, rect.bottom() - 16.0), item.rating, 6.0, 17.0, p);
+
         if self.film.scale.is_some() {
             ui.ctx().set_cursor_icon(if resp.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
         }
@@ -1970,6 +2006,104 @@ impl TowerApp {
         painter.galley(pill.min + vec2(8.0, 4.0), galley, p.text);
     }
 
+    /// Clickable 5-star row. Clicking the current rating clears it.
+    fn star_widget(&mut self, ui: &mut egui::Ui, id: ItemId, center: Pos2, rating: u8, r: f32, step: f32, p: Palette) {
+        let rect = Rect::from_center_size(center, vec2(step * 5.0 + 6.0, step + 6.0));
+        let resp = ui.interact(rect, Id::new(("stars", id)), Sense::click());
+        let hover = resp.hover_pos().and_then(|pt| star_hit(center, step, pt));
+        paint_rating(ui.painter(), center, hover.unwrap_or(rating), r, step, if hover.is_some() { p.text } else { p.weak }, p.faint);
+        if hover.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            if let Some(n) = resp.interact_pointer_pos().and_then(|pt| star_hit(center, step, pt)) {
+                self.cmds.push(Cmd::RateItem(id, if n == rating { 0 } else { n }));
+            }
+        }
+    }
+
+    /// Several selected images side by side, each with its own rating.
+    fn compare(&mut self, ui: &mut egui::Ui, rect: Rect, mut ids: Vec<ItemId>, p: Palette) {
+        ui.allocate_rect(rect, Sense::hover());
+        let total = ids.len();
+        const MAX: usize = 12;
+        ids.truncate(MAX);
+        let n = ids.len();
+        let gap = 16.0;
+        let cap = 44.0;
+        let area = rect.shrink2(vec2(28.0, 18.0));
+        let aspects: Vec<f32> = ids
+            .iter()
+            .map(|id| {
+                self.lib
+                    .get(*id)
+                    .and_then(|i| i.info.as_ref())
+                    .filter(|i| i.width > 0 && i.height > 0)
+                    .map(|i| i.width as f32 / i.height as f32)
+                    .unwrap_or(1.5)
+            })
+            .collect();
+        // Pick the column count that gives the images the most room.
+        let mut best = (1usize, -1.0f32);
+        for cols in 1..=n {
+            let rows = n.div_ceil(cols);
+            let cw = (area.width() - (cols as f32 - 1.0) * gap) / cols as f32;
+            let ch = (area.height() - (rows as f32 - 1.0) * gap) / rows as f32 - cap;
+            if cw <= 20.0 || ch <= 20.0 {
+                continue;
+            }
+            let score: f32 = aspects.iter().map(|a| { let w = cw.min(ch * a); w * (w / a) }).sum();
+            if score > best.1 {
+                best = (cols, score);
+            }
+        }
+        let cols = best.0;
+        let rows = n.div_ceil(cols);
+        let cw = ((area.width() - (cols as f32 - 1.0) * gap) / cols as f32).max(20.0);
+        let ch = ((area.height() - (rows as f32 - 1.0) * gap) / rows as f32).max(20.0 + cap);
+        let painter = ui.painter_at(rect);
+        let mut wanted = Vec::new();
+        for (k, id) in ids.iter().enumerate() {
+            let (row, col) = (k / cols, k % cols);
+            // Center a short last row.
+            let in_row = if row == rows - 1 { n - row * cols } else { cols };
+            let row_w = in_row as f32 * cw + (in_row as f32 - 1.0) * gap;
+            let x0 = area.center().x - row_w / 2.0 + col as f32 * (cw + gap);
+            let y0 = area.top() + (area.height() - (rows as f32 * ch + (rows as f32 - 1.0) * gap)) / 2.0 + row as f32 * (ch + gap);
+            let cell = Rect::from_min_size(pos2(x0, y0), vec2(cw, ch));
+            let thumb = self.touch(*id, &mut wanted);
+            let tex = self.fulls.get(id).cloned().or(thumb);
+            let Some(item) = self.lib.get(*id).cloned() else { continue };
+            // Image, name and stars form one block, centered in the cell.
+            let fit = fit_rect(Rect::from_min_size(cell.min, vec2(cw, ch - cap)), vec2(aspects[k], 1.0));
+            let top = cell.top() + (ch - fit.height() - cap) / 2.0;
+            let img_box = Rect::from_min_size(pos2(cell.center().x - fit.width() / 2.0, top), fit.size());
+            let img = paint_thumb(&painter, img_box, tex.as_ref(), &item, p, item.rejected);
+            if self.sel.focus == Some(*id) {
+                painter.rect_stroke(img.expand(3.0), CornerRadius::same(3), Stroke::new(2.0_f32, p.strong), StrokeKind::Outside);
+            }
+            let name = ui.fonts(|f| {
+                let mut job = egui::text::LayoutJob::simple_singleline(item.name.clone(), FontId::proportional(11.5), p.weak);
+                job.wrap = egui::text::TextWrapping { max_width: cw, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                f.layout_job(job)
+            });
+            painter.galley(pos2(cell.center().x - name.size().x / 2.0, img_box.bottom() + 8.0), name, p.weak);
+            let resp = ui.interact(img_box, Id::new(("cmp", *id)), Sense::click());
+            if resp.double_clicked() {
+                self.sel.only(*id);
+            } else if resp.clicked() {
+                self.sel.focus = Some(*id);
+            }
+            self.star_widget(ui, *id, pos2(cell.center().x, img_box.bottom() + 32.0), item.rating, 6.0, 17.0, p);
+        }
+        if total > n {
+            painter.text(rect.right_bottom() + vec2(-16.0, -10.0), Align2::RIGHT_BOTTOM, format!("Showing {n} of {total}"), FontId::proportional(11.0), p.weak);
+        }
+        if !wanted.is_empty() {
+            self.loader.request_thumbs(wanted);
+        }
+    }
+
     fn strip(&mut self, ui: &mut egui::Ui, p: Palette) {
         let n = self.view_ids.len();
         if n == 0 {
@@ -1978,11 +2112,11 @@ impl TowerApp {
         let rect = ui.max_rect();
         let pad = 20.0;
         let gap = 10.0;
-        let box_h = rect.height() - 34.0;
+        let box_h = rect.height() - 40.0;
         let box_w = (box_h * 1.5).round();
         let step = box_w + gap;
         let content_w = 2.0 * pad + n as f32 * step - gap;
-        let y0 = rect.top() + 12.0;
+        let y0 = rect.top() + 8.0;
 
         // Vertical wheel scrolls the strip sideways.
         if ui.rect_contains_pointer(rect) {
@@ -2021,6 +2155,7 @@ impl TowerApp {
                 }
                 let first = (((viewport.min.x - pad) / step).floor().max(0.0) as usize).min(n);
                 let last = (((viewport.max.x - pad) / step).ceil().max(0.0) as usize + 4).min(n);
+                let ptr = ui.input(|i| i.pointer.hover_pos());
                 for i in first..last {
                     let id = self.view_ids[i];
                     let tex = self.touch(id, &mut wanted);
@@ -2031,15 +2166,27 @@ impl TowerApp {
                     if self.sel.ids.contains(&id) {
                         painter.rect_stroke(img.expand(2.0), CornerRadius::same(3), Stroke::new(if self.sel.focus == Some(id) { 2.5_f32 } else { 1.5 }, p.strong), StrokeKind::Outside);
                     }
-                    if item.rating > 0 {
-                        paint_stars_row(&painter, pos2(r.center().x, r.bottom() + 10.0), item.rating, 3.5, p.weak, true);
+                    let sc = pos2(r.center().x, r.bottom() + 12.0);
+                    let hover = ptr.and_then(|pt| star_hit(sc, 9.5, pt));
+                    paint_rating(&painter, sc, hover.unwrap_or(item.rating), 3.4, 9.5, if hover.is_some() { p.text } else { p.weak }, p.faint.gamma_multiply(0.7));
+                    if hover.is_some() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                 }
 
                 let pointer = ui.input(|i| i.pointer.interact_pos());
                 let mods = ui.input(|i| i.modifiers);
+                let star_at = |pt: Pos2| -> Option<(usize, u8)> {
+                    let i = hit(pt.x)?;
+                    let r = bx(i);
+                    star_hit(pos2(r.center().x, r.bottom() + 12.0), 9.5, pt).map(|n| (i, n))
+                };
                 if resp.drag_started() {
-                    if let Some(i) = ui.input(|i| i.pointer.press_origin()).and_then(|pt| hit(pt.x)) {
+                    if let Some(i) = ui
+                        .input(|i| i.pointer.press_origin())
+                        .filter(|pt| star_at(*pt).is_none())
+                        .and_then(|pt| hit(pt.x))
+                    {
                         let id = self.view_ids[i];
                         if !self.sel.ids.contains(&id) {
                             self.click_select(id, mods);
@@ -2066,7 +2213,11 @@ impl TowerApp {
                     }
                 }
                 if resp.clicked() {
-                    if let Some(i) = pointer.and_then(|pt| hit(pt.x)) {
+                    if let Some((i, n)) = pointer.and_then(star_at) {
+                        let id = self.view_ids[i];
+                        let cur = self.lib.get(id).map(|it| it.rating).unwrap_or(0);
+                        self.cmds.push(Cmd::RateItem(id, if n == cur { 0 } else { n }));
+                    } else if let Some(i) = pointer.and_then(|pt| hit(pt.x)) {
                         self.click_select(self.view_ids[i], mods);
                     }
                 }
@@ -3043,6 +3194,26 @@ fn paint_caption(ui: &egui::Ui, painter: &egui::Painter, item: &Item, rect: Rect
         painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], s);
     } else if item.rating > 0 {
         paint_stars_row(painter, pos2(sx + item.rating as f32 * 4.5, cy), item.rating, 3.6, color, false);
+    }
+}
+
+/// Which star (1..=5) of a row centered at `center` is under `pt`.
+fn star_hit(center: Pos2, step: f32, pt: Pos2) -> Option<u8> {
+    if (pt.y - center.y).abs() > step * 0.7 {
+        return None;
+    }
+    let idx = ((pt.x - (center.x - 2.5 * step)) / step).floor();
+    (0.0..5.0).contains(&idx).then(|| idx as u8 + 1)
+}
+
+fn paint_rating(painter: &egui::Painter, center: Pos2, n: u8, r: f32, step: f32, filled: Color32, empty: Color32) {
+    for i in 0..5u8 {
+        let c = pos2(center.x + (i as f32 - 2.0) * step, center.y);
+        if i < n {
+            paint_star(painter, c, r, true, filled);
+        } else {
+            paint_star(painter, c, r, false, empty);
+        }
     }
 }
 
