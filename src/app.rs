@@ -69,37 +69,34 @@ enum RatingFilter {
     Rejected,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PeopleFilter {
-    Any,
-    WithFaces,
-    AllSmiling,
-    EyesClosed,
-    NoFaces,
+/// Independent toggles; each one must hold for every face in the photo.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct PeopleFilter {
+    smiling: bool,
+    eyes_open: bool,
 }
 
 impl PeopleFilter {
-    const ALL: [(PeopleFilter, &'static str); 5] = [
-        (PeopleFilter::Any, "Any"),
-        (PeopleFilter::WithFaces, "With faces"),
-        (PeopleFilter::AllSmiling, "Everyone smiling"),
-        (PeopleFilter::EyesClosed, "Eyes closed"),
-        (PeopleFilter::NoFaces, "No faces"),
-    ];
+    const ANY: Self = Self { smiling: false, eyes_open: false };
+    const SMILING: Self = Self { smiling: true, eyes_open: false };
 
-    fn label(self) -> &'static str {
-        Self::ALL.iter().find(|(f, _)| *f == self).map(|(_, l)| *l).unwrap_or("Any")
+    fn label(self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.smiling {
+            parts.push("Smiling");
+        }
+        if self.eyes_open {
+            parts.push("Eyes open");
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     fn keep(self, faces: Option<&Faces>) -> bool {
-        match (self, faces) {
-            (PeopleFilter::Any, _) => true,
-            (_, None) => false,
-            (PeopleFilter::WithFaces, Some(f)) => f.count() > 0,
-            (PeopleFilter::AllSmiling, Some(f)) => f.count() > 0 && f.smiling() == f.count(),
-            (PeopleFilter::EyesClosed, Some(f)) => f.blinking() > 0,
-            (PeopleFilter::NoFaces, Some(f)) => f.count() == 0,
+        if self == Self::ANY {
+            return true;
         }
+        let Some(f) = faces else { return false };
+        f.count() > 0 && (!self.smiling || f.smiling() == f.count()) && (!self.eyes_open || f.blinking() == 0)
     }
 }
 
@@ -386,7 +383,7 @@ impl TowerApp {
             sel: Selection::default(),
             view_ids: Vec::new(),
             filter: RatingFilter::All,
-            people: PeopleFilter::Any,
+            people: PeopleFilter::ANY,
             face_job: None,
             loupe: None,
             slots: HashMap::new(),
@@ -440,7 +437,7 @@ impl TowerApp {
         self.lib.close();
         self.loader.clear();
         self.face_job = None;
-        self.people = PeopleFilter::Any;
+        self.people = PeopleFilter::ANY;
         self.slots.clear();
         self.fulls.clear();
         self.full_errors.clear();
@@ -671,7 +668,7 @@ impl TowerApp {
             self.face_job = None;
             let indexed: Vec<&Faces> = self.lib.items.iter().filter_map(|i| i.faces.as_ref()).collect();
             let with = indexed.iter().filter(|f| f.count() > 0).count();
-            let happy = indexed.iter().filter(|f| PeopleFilter::AllSmiling.keep(Some(f))).count();
+            let happy = indexed.iter().filter(|f| PeopleFilter::SMILING.keep(Some(f))).count();
             self.notify(format!(
                 "Faces in {with} of {} photos, everyone smiling in {happy}",
                 indexed.len()
@@ -974,7 +971,7 @@ impl TowerApp {
                 }
                 Cmd::CloseFolder => {
                     self.face_job = None;
-                    self.people = PeopleFilter::Any;
+                    self.people = PeopleFilter::ANY;
                     self.lib.close();
                     self.loader.clear();
                     self.slots.clear();
@@ -1688,11 +1685,11 @@ impl TowerApp {
                     RatingFilter::Unrated => "Unrated".into(),
                     RatingFilter::Rejected => "Rejected".into(),
                 };
-                if self.people != PeopleFilter::Any {
+                if let Some(people) = self.people.label() {
                     filter_label = if self.filter == RatingFilter::All {
-                        self.people.label().to_string()
+                        people
                     } else {
-                        format!("{filter_label} · {}", self.people.label())
+                        format!("{filter_label} · {people}")
                     };
                 }
                 ui.menu_button(filter_label, |ui| {
@@ -1707,19 +1704,13 @@ impl TowerApp {
                         ui.separator();
                         ui.label(egui::RichText::new("PEOPLE").small().color(p.weak));
                         let indexed = self.lib.items.iter().any(|i| i.faces.is_some());
-                        let mut pf = self.people;
+                        // Toggles stay open so they can be combined.
                         ui.add_enabled_ui(indexed, |ui| {
-                            for (v, label) in PeopleFilter::ALL {
-                                ui.radio_value(&mut pf, v, label);
-                            }
+                            ui.checkbox(&mut self.people.smiling, "Smiling");
+                            ui.checkbox(&mut self.people.eyes_open, "Eyes open");
                         });
-                        if !indexed {
-                            ui.label(egui::RichText::new("Run Find faces first").small().color(p.weak));
-                        }
-                        if pf != self.people {
-                            self.people = pf;
-                            ui.close_menu();
-                        }
+                        let hint = if indexed { "Applies to everyone in the photo" } else { "Run Find faces first" };
+                        ui.label(egui::RichText::new(hint).small().color(p.weak));
                     }
                     if f != self.filter {
                         self.filter = f;
@@ -3822,5 +3813,34 @@ mod tests {
         assert_eq!(num_range([100.0, 400.0].into_iter(), |x| format!("{x:.0}")).unwrap(), "100 to 400");
         assert_eq!(common_str([Some("a".into()), None, Some("a".into())].into_iter()).unwrap(), "a");
         assert_eq!(common_str([Some("a".into()), Some("b".into())].into_iter()).unwrap(), "Mixed");
+    }
+}
+
+#[cfg(test)]
+mod people_tests {
+    use super::*;
+    use crate::faces::Face;
+
+    fn faces(list: &[(bool, bool)]) -> Faces {
+        Faces {
+            faces: list
+                .iter()
+                .map(|&(smile, eyes_closed)| Face { x: 0.0, y: 0.0, w: 0.1, h: 0.1, smile, eyes_closed })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn toggles_combine_over_every_face() {
+        let both = PeopleFilter { smiling: true, eyes_open: true };
+        let open = PeopleFilter { smiling: false, eyes_open: true };
+        assert!(PeopleFilter::ANY.keep(None));
+        assert!(!both.keep(None));
+        assert!(!both.keep(Some(&faces(&[]))));
+        assert!(both.keep(Some(&faces(&[(true, false), (true, false)]))));
+        assert!(!both.keep(Some(&faces(&[(true, false), (true, true)]))));
+        assert!(!both.keep(Some(&faces(&[(true, false), (false, false)]))));
+        assert!(open.keep(Some(&faces(&[(false, false)]))));
+        assert!(!PeopleFilter::SMILING.keep(Some(&faces(&[(false, false)]))));
     }
 }

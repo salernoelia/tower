@@ -174,13 +174,7 @@ impl TowerApp {
             "dumptile" => eprintln!("script: tile {}", self.config.tile_size),
             "faces" => self.cmds.push(Cmd::IndexFaces),
             "people" => {
-                self.people = match arg {
-                    "smiling" => PeopleFilter::AllSmiling,
-                    "faces" => PeopleFilter::WithFaces,
-                    "none" => PeopleFilter::NoFaces,
-                    "closed" => PeopleFilter::EyesClosed,
-                    _ => PeopleFilter::Any,
-                }
+                self.people = PeopleFilter { smiling: arg.contains("smiling"), eyes_open: arg.contains("open") };
             }
             "rate" => self.cmds.push(Cmd::Rating(arg.parse().unwrap_or(0))),
             "reject" => self.cmds.push(Cmd::Reject),
