@@ -1551,10 +1551,19 @@ impl TowerApp {
                 });
                 ui.add_space(10.0);
                 if self.config.view == ViewMode::Grid {
-                    ui.spacing_mut().slider_width = 84.0;
-                    let r = ui.add(
-                        egui::Slider::new(&mut self.config.tile_size, 90.0..=520.0).show_value(false),
-                    );
+                    let r = ui
+                        .scope(|ui| {
+                            // The bar makes button backgrounds transparent; the rail needs a visible fill.
+                            let sp = ui.spacing_mut();
+                            sp.slider_width = 84.0;
+                            sp.slider_rail_height = 4.0;
+                            sp.interact_size.y = 14.0;
+                            let v = ui.visuals_mut();
+                            v.widgets.inactive.bg_fill = p.faint.gamma_multiply(0.55);
+                            v.selection.bg_fill = p.weak;
+                            ui.add(egui::Slider::new(&mut self.config.tile_size, 90.0..=520.0).show_value(false))
+                        })
+                        .inner;
                     if r.drag_stopped() {
                         let _ = self.config.save();
                     }
