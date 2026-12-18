@@ -1377,6 +1377,23 @@ impl TowerApp {
     // ----- top bar ---------------------------------------------------------------
 
     fn top_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
+        // View switch, centered over the whole bar rather than the remaining space.
+        if self.lib.dir.is_some() {
+            let bar = ui.max_rect();
+            let mut mid = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_center_size(bar.center(), vec2(120.0, bar.height())))
+                    .layout(egui::Layout::left_to_right(Align::Center)),
+            );
+            mid.spacing_mut().item_spacing.x = 2.0;
+            let film = self.config.view == ViewMode::Film;
+            if segment(&mut mid, "Grid", !film, p).clicked() && film {
+                self.cmds.push(Cmd::View(ViewMode::Grid));
+            }
+            if segment(&mut mid, "Film", film, p).clicked() && !film {
+                self.cmds.push(Cmd::View(ViewMode::Film));
+            }
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = &mut ui.visuals_mut().widgets.inactive;
@@ -1528,13 +1545,6 @@ impl TowerApp {
                         let _ = self.config.save();
                     }
                     ui.add_space(10.0);
-                }
-                let film = self.config.view == ViewMode::Film;
-                if segment(ui, "Film", film, p).clicked() && !film {
-                    self.cmds.push(Cmd::View(ViewMode::Film));
-                }
-                if segment(ui, "Grid", !film, p).clicked() && film {
-                    self.cmds.push(Cmd::View(ViewMode::Grid));
                 }
             });
         });
@@ -3083,8 +3093,18 @@ impl eframe::App for TowerApp {
                 .default_width(320.0)
                 .width_range(260.0..=520.0)
                 .show_separator_line(false)
-                .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin { left: 22, right: 18, top: 20, bottom: 0 }))
-                .show(ctx, |ui| self.sidebar(ui, p));
+                .frame(egui::Frame::new().fill(p.canvas).inner_margin(egui::Margin { left: 0, right: 12, top: 2, bottom: 12 }))
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.panel)
+                        .stroke(Stroke::new(1.0_f32, p.hover))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(egui::Margin { left: 20, right: 14, top: 18, bottom: 6 })
+                        .show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            self.sidebar(ui, p);
+                        });
+                });
         }
 
         egui::CentralPanel::default()
