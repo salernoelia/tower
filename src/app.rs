@@ -1240,6 +1240,9 @@ impl TowerApp {
             if i.consume_key(c, Key::O) {
                 cmds.push(Cmd::OpenFolderDialog);
             }
+            if i.consume_key(c, Key::W) {
+                cmds.push(Cmd::CloseFolder);
+            }
             if i.consume_key(c, Key::A) {
                 cmds.push(Cmd::SelectAll);
             }
@@ -1420,7 +1423,7 @@ impl TowerApp {
                     self.cmds.push(Cmd::OpenFolderDialog);
                     ui.close_menu();
                 }
-                if self.lib.dir.is_some() && ui.button("Close Folder (back to Recent)").clicked() {
+                if self.lib.dir.is_some() && ui.button("Close Folder  ⌘W").clicked() {
                     self.cmds.push(Cmd::CloseFolder);
                     ui.close_menu();
                 }

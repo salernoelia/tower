@@ -118,7 +118,7 @@ impl TowerApp {
                     "4" => Key::Num4, "5" => Key::Num5, "cmd1" | "cmd2" => if arg == "cmd1" { Key::Num1 } else { Key::Num2 },
                     _ => Key::Escape,
                 };
-                let key = match arg { "right" => Key::ArrowRight, "left" => Key::ArrowLeft, "shift+right" => Key::ArrowRight, "shift+left" => Key::ArrowLeft, _ => key };
+                let key = match arg { "right" => Key::ArrowRight, "left" => Key::ArrowLeft, "shift+right" => Key::ArrowRight, "shift+left" => Key::ArrowLeft, "cmdw" => Key::W, _ => key };
                 let modifiers = if arg.starts_with("cmd") { Modifiers::COMMAND } else if arg.starts_with("shift") { Modifiers::SHIFT } else { Modifiers::NONE };
                 ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
             }
