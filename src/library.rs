@@ -426,6 +426,7 @@ mod tests {
                 info: None,
                 rating: 0,
                 rejected: false,
+                faces: None,
             });
         }
         lib
