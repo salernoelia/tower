@@ -62,18 +62,18 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact_files: |
-              mta-linux
-              mta-linux.tar.gz
-              mta-linux.deb
-            binary_path: target/release/mta
+              tower-linux
+              tower-linux.tar.gz
+              tower-linux.deb
+            binary_path: target/release/tower
 
           - os: macos-latest
-            artifact_files: mta-macos.app.tar.gz
-            binary_path: target/release/mta
+            artifact_files: tower-macos.app.tar.gz
+            binary_path: target/release/tower
 
           - os: windows-latest
-            artifact_files: mta-windows.exe
-            binary_path: target/release/mta.exe
+            artifact_files: tower-windows.exe
+            binary_path: target/release/tower.exe
 
     steps:
       - uses: actions/checkout@v4
@@ -105,10 +105,10 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           VERSION="${{ needs.create-tag.outputs.version }}"
-          APP=Mta.app
+          APP=Tower.app
           mkdir -p "$APP/Contents/MacOS"
           mkdir -p "$APP/Contents/Resources"
-          cp target/release/mta "$APP/Contents/MacOS/mta"
+          cp target/release/tower "$APP/Contents/MacOS/tower"
           cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
           cat > "$APP/Contents/Info.plist" << EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -116,9 +116,9 @@ jobs:
             "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key>          <string>Mta</string>
-            <key>CFBundleExecutable</key>    <string>mta</string>
-            <key>CFBundleIdentifier</key>    <string>com.salernoelia.mta</string>
+            <key>CFBundleName</key>          <string>Tower</string>
+            <key>CFBundleExecutable</key>    <string>tower</string>
+            <key>CFBundleIdentifier</key>    <string>com.salernoelia.tower</string>
             <key>CFBundleVersion</key>       <string>${VERSION}</string>
             <key>CFBundleShortVersionString</key> <string>${VERSION}</string>
             <key>CFBundlePackageType</key>   <string>APPL</string>
@@ -126,15 +126,15 @@ jobs:
           </dict>
           </plist>
           EOF
-          tar -czf mta-macos.app.tar.gz "$APP"
+          tar -czf tower-macos.app.tar.gz "$APP"
 
       - name: Rename binary (Linux)
         if: matrix.os == 'ubuntu-latest'
-        run: cp target/release/mta mta-linux
+        run: cp target/release/tower tower-linux
 
       - name: Create Linux tarball
         if: matrix.os == 'ubuntu-latest'
-        run: tar -czf mta-linux.tar.gz mta-linux README.md LICENSE
+        run: tar -czf tower-linux.tar.gz tower-linux README.md LICENSE
 
       - name: Install cargo-deb (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -145,7 +145,7 @@ jobs:
         run: |
           cargo deb --no-build
           DEB_PATH=$(ls target/debian/*.deb | head -1)
-          cp "$DEB_PATH" mta-linux.deb
+          cp "$DEB_PATH" tower-linux.deb
 
       - name: Build (Windows)
         if: matrix.os == 'windows-latest'
@@ -156,7 +156,7 @@ jobs:
 
       - name: Rename binary (Windows)
         if: matrix.os == 'windows-latest'
-        run: cp target/release/mta.exe mta-windows.exe
+        run: cp target/release/tower.exe tower-windows.exe
         shell: bash
 
       - name: Upload build assets

@@ -107,10 +107,6 @@ impl FileMetadataReport {
         }
     }
 
-    pub fn total_entries_count(&self) -> usize {
-        self.sections.iter().map(|s| s.entries.len()).sum()
-    }
-
     pub fn to_csv(&self) -> Result<String, String> {
         let mut wtr = csv::WriterBuilder::new().from_writer(vec![]);
         wtr.write_record(["Category", "Property", "Value", "Description"])

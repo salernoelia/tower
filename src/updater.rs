@@ -33,13 +33,13 @@ pub fn spawn_update_check(tx: Sender<UpdateEvent>) {
     std::thread::spawn(move || {
         let result = (|| -> Result<(String, String, String), String> {
             let client = reqwest::blocking::Client::builder()
-                .user_agent("mta-updater")
+                .user_agent("tower-updater")
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .map_err(|e| e.to_string())?;
 
             let resp: serde_json::Value = client
-                .get("https://api.github.com/repos/salernoelia/mta/releases/latest")
+                .get("https://api.github.com/repos/salernoelia/tower/releases/latest")
                 .send()
                 .map_err(|e| e.to_string())?
                 .json()
@@ -107,19 +107,19 @@ pub fn spawn_self_update(download_url: String, tx: Sender<UpdateEvent>) {
 fn platform_asset_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
-        "mta-macos.app.tar.gz"
+        "tower-macos.app.tar.gz"
     }
     #[cfg(target_os = "linux")]
     {
-        "mta-linux"
+        "tower-linux"
     }
     #[cfg(target_os = "windows")]
     {
-        "mta-windows.exe"
+        "tower-windows.exe"
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        "mta"
+        "tower"
     }
 }
 
@@ -128,10 +128,10 @@ fn perform_self_update(download_url: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let archive_path = tmp_dir.path().join("mta-update.tar.gz");
+        let archive_path = tmp_dir.path().join("tower-update.tar.gz");
         let mut archive_file = std::fs::File::create(&archive_path).map_err(|e| e.to_string())?;
         let client = reqwest::blocking::Client::builder()
-            .user_agent("mta-updater")
+            .user_agent("tower-updater")
             .build()
             .map_err(|e| e.to_string())?;
         let bytes = client
@@ -145,7 +145,7 @@ fn perform_self_update(download_url: &str) -> Result<(), String> {
         let gz = flate2::read::GzDecoder::new(file);
         let mut archive = tar::Archive::new(gz);
 
-        let extract_to = tmp_dir.path().join("mta_bin");
+        let extract_to = tmp_dir.path().join("tower_bin");
         for entry in archive.entries().map_err(|e| e.to_string())? {
             let mut entry = entry.map_err(|e| e.to_string())?;
             let entry_path = entry.path().map_err(|e| e.to_string())?;
@@ -153,14 +153,14 @@ fn perform_self_update(download_url: &str) -> Result<(), String> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("");
-            if file_name == "mta" {
+            if file_name == "tower" {
                 entry.unpack(&extract_to).map_err(|e| e.to_string())?;
                 break;
             }
         }
 
         if !extract_to.exists() {
-            return Err("Could not find mta binary inside update archive".to_string());
+            return Err("Could not find tower binary inside update archive".to_string());
         }
 
         self_replace::self_replace(&extract_to).map_err(|e| e.to_string())?;
@@ -189,9 +189,9 @@ fn perform_self_update(download_url: &str) -> Result<(), String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let bin_path = tmp_dir.path().join("mta_new");
+        let bin_path = tmp_dir.path().join("tower_new");
         let client = reqwest::blocking::Client::builder()
-            .user_agent("mta-updater")
+            .user_agent("tower-updater")
             .build()
             .map_err(|e| e.to_string())?;
         let bytes = client

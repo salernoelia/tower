@@ -1,3 +1,6 @@
+use crate::contact_sheet::SheetOptions;
+use crate::exporter::ExportOptions;
+use crate::ops::RenameSpec;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -13,42 +16,58 @@ pub enum AppTheme {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ViewMode {
+    #[default]
+    Grid,
+    Film,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub theme: AppTheme,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub calculate_hashes: bool,
     #[serde(default)]
-    pub auto_copy_csv_on_inspect: bool,
+    pub last_folder: Option<PathBuf>,
     #[serde(default)]
-    pub export_dir: String,
-    #[serde(default = "default_max_recent")]
-    pub max_recent_files: usize,
+    pub recent_folders: Vec<PathBuf>,
+    #[serde(default = "default_tile")]
+    pub tile_size: f32,
+    #[serde(default)]
+    pub view: ViewMode,
+    #[serde(default = "default_true")]
+    pub show_names: bool,
+    #[serde(default)]
+    pub rename: RenameSpec,
+    #[serde(default)]
+    pub export: ExportOptions,
+    #[serde(default)]
+    pub sheet: SheetOptions,
 }
 
 fn default_true() -> bool {
     true
 }
 
-fn default_max_recent() -> usize {
-    20
+fn default_tile() -> f32 {
+    200.0
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        let default_export_dir = dirs::download_dir()
-            .or_else(|| dirs::document_dir())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-            .to_string_lossy()
-            .to_string();
-
         Self {
-            theme: AppTheme::Dark,
-            calculate_hashes: true,
-            auto_copy_csv_on_inspect: false,
-            export_dir: default_export_dir,
-            max_recent_files: 20,
+            theme: AppTheme::System,
+            calculate_hashes: false,
+            last_folder: None,
+            recent_folders: Vec::new(),
+            tile_size: default_tile(),
+            view: ViewMode::Grid,
+            show_names: true,
+            rename: RenameSpec::default(),
+            export: ExportOptions::default(),
+            sheet: SheetOptions::default(),
         }
     }
 }
@@ -59,15 +78,10 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
-        let path = Self::config_file_path();
-        if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&content) {
-                return cfg;
-            }
-        }
-        let default = Self::default();
-        let _ = default.save();
-        default
+        fs::read_to_string(Self::config_file_path())
+            .ok()
+            .and_then(|c| serde_json::from_str::<Self>(&c).ok())
+            .unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -79,29 +93,39 @@ impl AppConfig {
         fs::write(&path, json).map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub fn push_recent(&mut self, dir: PathBuf) {
+        self.recent_folders.retain(|d| d != &dir);
+        self.recent_folders.insert(0, dir.clone());
+        self.recent_folders.truncate(8);
+        self.last_folder = Some(dir);
+    }
 }
 
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("TOWER_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
     #[cfg(target_os = "windows")]
     {
         if let Some(roaming) = dirs::data_dir() {
-            return roaming.join("mta");
+            return roaming.join("tower");
         }
     }
 
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Application Support/mta");
+            return home.join("Library/Application Support/tower");
         }
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if let Some(data) = dirs::data_dir() {
-            return data.join("mta");
+            return data.join("tower");
         }
     }
 
-    PathBuf::from(".mta")
+    PathBuf::from(".tower")
 }

@@ -1,12 +1,18 @@
 mod app;
 mod config;
+mod contact_sheet;
+mod exif_edit;
 mod exporter;
-mod history;
 mod icon;
+mod library;
+mod loader;
 mod metadata;
+mod ops;
+mod raw;
+mod theme;
 mod updater;
 
-use app::MtaApp;
+use app::TowerApp;
 use eframe::egui;
 use icon::load_app_icon;
 use std::path::PathBuf;
@@ -21,10 +27,10 @@ fn main() {
     for arg in args.iter().skip(1) {
         match arg.as_str() {
             "-h" | "--help" => {
-                println!("Mta - Pure Rust universal metadata inspector");
+                println!("Tower - minimal image browser and metadata inspector");
                 println!();
                 println!("USAGE:");
-                println!("    mta [OPTIONS] [FILE]");
+                println!("    tower [OPTIONS] [FOLDER | FILE]");
                 println!();
                 println!("OPTIONS:");
                 println!("    --json             Output metadata as formatted JSON");
@@ -33,11 +39,11 @@ fn main() {
                 println!("    -h, --help         Print help information");
                 println!("    -V, --version      Print version information");
                 println!();
-                println!("If no export option is specified, Mta opens in GUI mode.");
+                println!("Without an export option Tower opens the folder (or the file's folder) in the GUI.");
                 return;
             }
             "-V" | "--version" => {
-                println!("Mta v{}", env!("CARGO_PKG_VERSION"));
+                println!("Tower v{}", env!("CARGO_PKG_VERSION"));
                 return;
             }
             "--json" => format = Some("json"),
@@ -99,12 +105,17 @@ fn main() {
         }
     }
 
-    let initial_file = target_path.filter(|p| p.exists());
+    let initial = target_path.filter(|p| p.exists());
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Mta")
-        .with_inner_size([640.0, 480.0])
-        .with_min_inner_size([440.0, 300.0]);
+        .with_title("Tower")
+        .with_inner_size([1280.0, 820.0])
+        .with_min_inner_size([760.0, 480.0]);
+
+    // Scripted UI checks (debug builds) must not steal keyboard focus.
+    if cfg!(debug_assertions) && std::env::var_os("TOWER_SCRIPT").is_some() {
+        viewport = viewport.with_active(false);
+    }
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(icon);
@@ -116,12 +127,12 @@ fn main() {
     };
 
     let run_result = eframe::run_native(
-        "Mta",
+        "Tower",
         options,
-        Box::new(move |_cc| Ok(Box::new(MtaApp::new(initial_file)))),
+        Box::new(move |cc| Ok(Box::new(TowerApp::new(cc, initial)))),
     );
 
     if let Err(err) = run_result {
-        eprintln!("Failed to start Mta GUI: {err}");
+        eprintln!("Failed to start Tower GUI: {err}");
     }
 }

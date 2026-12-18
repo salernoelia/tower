@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use super::model::MetadataSection;
 
@@ -47,10 +45,8 @@ pub fn analyze_image_metadata(path: &Path) -> Vec<MetadataSection> {
     }
 
     // EXIF Extraction
-    if let Ok(file) = File::open(path) {
-        let mut bufreader = BufReader::new(file);
-        let exifreader = exif::Reader::new();
-        if let Ok(exif) = exifreader.read_from_container(&mut bufreader) {
+    {
+        if let Some(exif) = read_exif(path) {
             let mut lat: Option<f64> = None;
             let mut lat_ref: Option<String> = None;
             let mut lon: Option<f64> = None;
@@ -58,8 +54,28 @@ pub fn analyze_image_metadata(path: &Path) -> Vec<MetadataSection> {
             let mut alt: Option<f64> = None;
 
             for field in exif.fields() {
+                if field.ifd_num != exif::In::PRIMARY {
+                    continue;
+                }
                 let tag = field.tag;
-                let val_str = field.display_value().with_unit(&exif).to_string();
+                let val_str = match &field.value {
+                    exif::Value::Ascii(parts) => parts
+                        .iter()
+                        .map(|b| String::from_utf8_lossy(b).trim_matches(char::from(0)).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    exif::Value::Short(_) if tag == exif::Tag::Orientation => field
+                        .value
+                        .get_uint(0)
+                        .map(orientation_label)
+                        .unwrap_or_default()
+                        .to_string(),
+                    _ => field.display_value().with_unit(&exif).to_string(),
+                };
+                let val_str = chrono::NaiveDateTime::parse_from_str(&val_str, "%Y:%m:%d %H:%M:%S")
+                    .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or(val_str);
 
                 match tag {
                     exif::Tag::Make => exif_sec.add("Camera Make", &val_str),
@@ -162,6 +178,26 @@ pub fn analyze_image_metadata(path: &Path) -> Vec<MetadataSection> {
     }
 
     sections
+}
+
+/// EXIF from JPEG, PNG, TIFF, TIFF-based RAW and RAF (inside its embedded JPEG).
+fn read_exif(path: &Path) -> Option<exif::Exif> {
+    let (_, tiff) = crate::loader::read_display_source(path, crate::library::Kind::Image).ok()?;
+    exif::Reader::new().read_raw(tiff?).ok()
+}
+
+fn orientation_label(v: u32) -> &'static str {
+    match v {
+        1 => "Normal",
+        2 => "Mirrored",
+        3 => "Rotated 180°",
+        4 => "Mirrored vertically",
+        5 => "Mirrored, rotated 90° left",
+        6 => "Rotated 90° right",
+        7 => "Mirrored, rotated 90° right",
+        8 => "Rotated 90° left",
+        _ => "Unknown",
+    }
 }
 
 fn gcd(mut a: u32, mut b: u32) -> u32 {

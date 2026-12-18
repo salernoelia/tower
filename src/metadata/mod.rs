@@ -52,7 +52,8 @@ pub fn inspect_file(path: &Path, calculate_hashes: bool) -> Result<FileMetadataR
     let is_image = matches!(
         ext.as_str(),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "tiff" | "tif" | "bmp" | "ico" | "heic" | "avif"
-    ) || basic_info.mime_type.starts_with("image/");
+    ) || crate::raw::is_raw_ext(&ext)
+        || basic_info.mime_type.starts_with("image/");
 
     let is_office = matches!(
         ext.as_str(),
