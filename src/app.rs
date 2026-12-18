@@ -69,24 +69,37 @@ enum RatingFilter {
     Rejected,
 }
 
-/// Independent toggles; each one must hold for every face in the photo.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tri {
+    #[default]
+    Any,
+    Yes,
+    No,
+}
+
+/// "Yes" holds for everyone in the photo; "No" is its complement (someone isn't),
+/// so switching a toggle shows exactly what the other setting filtered out.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct PeopleFilter {
-    smiling: bool,
-    eyes_open: bool,
+    smile: Tri,
+    eyes: Tri,
 }
 
 impl PeopleFilter {
-    const ANY: Self = Self { smiling: false, eyes_open: false };
-    const SMILING: Self = Self { smiling: true, eyes_open: false };
+    const ANY: Self = Self { smile: Tri::Any, eyes: Tri::Any };
+    const SMILING: Self = Self { smile: Tri::Yes, eyes: Tri::Any };
 
     fn label(self) -> Option<String> {
         let mut parts = Vec::new();
-        if self.smiling {
-            parts.push("Smiling");
+        match self.smile {
+            Tri::Yes => parts.push("Smiling"),
+            Tri::No => parts.push("Not smiling"),
+            Tri::Any => {}
         }
-        if self.eyes_open {
-            parts.push("Eyes open");
+        match self.eyes {
+            Tri::Yes => parts.push("Eyes open"),
+            Tri::No => parts.push("Eyes closed"),
+            Tri::Any => {}
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
@@ -96,7 +109,18 @@ impl PeopleFilter {
             return true;
         }
         let Some(f) = faces else { return false };
-        f.count() > 0 && (!self.smiling || f.smiling() == f.count()) && (!self.eyes_open || f.blinking() == 0)
+        let n = f.count();
+        let smile = match self.smile {
+            Tri::Any => true,
+            Tri::Yes => f.smiling() == n,
+            Tri::No => f.smiling() < n,
+        };
+        let eyes = match self.eyes {
+            Tri::Any => true,
+            Tri::Yes => f.blinking() == 0,
+            Tri::No => f.blinking() > 0,
+        };
+        n > 0 && smile && eyes
     }
 }
 
@@ -1706,10 +1730,10 @@ impl TowerApp {
                         let indexed = self.lib.items.iter().any(|i| i.faces.is_some());
                         // Toggles stay open so they can be combined.
                         ui.add_enabled_ui(indexed, |ui| {
-                            ui.checkbox(&mut self.people.smiling, "Smiling");
-                            ui.checkbox(&mut self.people.eyes_open, "Eyes open");
+                            tri_row(ui, "Smile", &mut self.people.smile, ["Yes", "No"], p);
+                            tri_row(ui, "Eyes", &mut self.people.eyes, ["Open", "Closed"], p);
                         });
-                        let hint = if indexed { "Applies to everyone in the photo" } else { "Run Find faces first" };
+                        let hint = if indexed { "Yes and Open: everyone. No and Closed: anyone." } else { "Run Find faces first" };
                         ui.label(egui::RichText::new(hint).small().color(p.weak));
                     }
                     if f != self.filter {
@@ -3647,6 +3671,20 @@ fn fact_lines(ui: &mut egui::Ui, info: &ImageInfo, p: Palette) {
     }
 }
 
+/// "Smile   Any  Smiling  Not" as a compact one-of-three row.
+fn tri_row(ui: &mut egui::Ui, label: &str, v: &mut Tri, names: [&str; 2], p: Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let (r, _) = ui.allocate_exact_size(vec2(44.0, 22.0), Sense::hover());
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(13.0), p.weak);
+        for (t, name) in [(Tri::Any, "Any"), (Tri::Yes, names[0]), (Tri::No, names[1])] {
+            if ui.selectable_label(*v == t, name).clicked() {
+                *v = t;
+            }
+        }
+    });
+}
+
 fn segment(ui: &mut egui::Ui, label: &str, active: bool, p: Palette) -> egui::Response {
     let text = egui::RichText::new(label).color(if active { p.strong } else { p.weak });
     let text = if active { text.strong() } else { text };
@@ -3832,8 +3870,14 @@ mod people_tests {
 
     #[test]
     fn toggles_combine_over_every_face() {
-        let both = PeopleFilter { smiling: true, eyes_open: true };
-        let open = PeopleFilter { smiling: false, eyes_open: true };
+        let both = PeopleFilter { smile: Tri::Yes, eyes: Tri::Yes };
+        let open = PeopleFilter { smile: Tri::Any, eyes: Tri::Yes };
+        let closed = PeopleFilter { smile: Tri::Any, eyes: Tri::No };
+        let not_smiling = PeopleFilter { smile: Tri::No, eyes: Tri::Any };
+        let group = faces(&[(true, false), (false, true)]);
+        assert!(closed.keep(Some(&group)) && not_smiling.keep(Some(&group)));
+        assert!(!open.keep(Some(&group)) && !PeopleFilter::SMILING.keep(Some(&group)));
+        assert!(!closed.keep(Some(&faces(&[]))));
         assert!(PeopleFilter::ANY.keep(None));
         assert!(!both.keep(None));
         assert!(!both.keep(Some(&faces(&[]))));
