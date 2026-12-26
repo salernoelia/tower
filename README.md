@@ -14,4 +14,6 @@ tower --json photo.jpg      # metadata to stdout (also --csv, --md)
 
 Builds are on the [releases page](https://github.com/salernoelia/tower/releases), or `cargo build --release`.
 
-MIT License.
+## License
+
+MIT

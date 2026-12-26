@@ -1,6 +1,6 @@
 [package]
 name = "tower"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["Elia Salerno"]
 description = "Minimal, fast image browser: grid and filmstrip views, reorder, group rename, batch edits and full metadata"
@@ -24,12 +24,24 @@ dirs = "5.0"
 chrono = { version = "0.4", default-features = true, features = ["serde"] }
 tempfile = "3"
 self-replace = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = [
+	"blocking",
+	"rustls-tls",
+	"json",
+] }
 flate2 = "1"
 tar = "0.4"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp", "ico"] }
+image = { version = "0.25", default-features = false, features = [
+	"jpeg",
+	"png",
+	"gif",
+	"webp",
+	"tiff",
+	"bmp",
+	"ico",
+] }
 kamadak-exif = "0.6"
 lopdf = "0.35"
 lofty = "0.22"
@@ -41,9 +53,29 @@ md5 = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError", "NSData", "NSDictionary", "NSArray", "NSValue"] }
-objc2-core-image = { version = "0.3", default-features = false, features = ["std", "CIDetector", "CIFeature", "CIImage", "CIContext", "objc2-core-foundation"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+	"std",
+	"NSFileManager",
+	"NSURL",
+	"NSString",
+	"NSError",
+	"NSData",
+	"NSDictionary",
+	"NSArray",
+	"NSValue",
+] }
+objc2-core-image = { version = "0.3", default-features = false, features = [
+	"std",
+	"CIDetector",
+	"CIFeature",
+	"CIImage",
+	"CIContext",
+	"objc2-core-foundation",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+	"std",
+	"CFCGTypes",
+] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 trash = "5"
@@ -63,11 +95,31 @@ maintainer = "Elia Salerno"
 section = "utility"
 priority = "optional"
 assets = [
-	["target/release/tower", "usr/bin/tower", "755"],
-	["icon.png", "usr/share/icons/hicolor/512x512/apps/tower.png", "644"],
-	["packaging/tower.desktop", "usr/share/applications/tower.desktop", "644"],
-	["README.md", "usr/share/doc/tower/README.md", "644"],
-	["LICENSE", "usr/share/doc/tower/LICENSE", "644"],
+	[
+		"target/release/tower",
+		"usr/bin/tower",
+		"755",
+	],
+	[
+		"icon.png",
+		"usr/share/icons/hicolor/512x512/apps/tower.png",
+		"644",
+	],
+	[
+		"packaging/tower.desktop",
+		"usr/share/applications/tower.desktop",
+		"644",
+	],
+	[
+		"README.md",
+		"usr/share/doc/tower/README.md",
+		"644",
+	],
+	[
+		"LICENSE",
+		"usr/share/doc/tower/LICENSE",
+		"644",
+	],
 ]
 depends = "libx11-6, libxi6, libxcursor1, libxrandr2, libxkbcommon0, libwayland-client0, libgl1"
 
